@@ -24,7 +24,7 @@ import java.util.Locale;
 public abstract class AbstractGroceryScraper implements GroceryScraper {
 
     private static final HttpClient SHARED_CLIENT = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(3))
+            .connectTimeout(Duration.ofSeconds(5))
             .followRedirects(HttpClient.Redirect.NORMAL)
             .build();
 
@@ -99,14 +99,7 @@ public abstract class AbstractGroceryScraper implements GroceryScraper {
                 throw new StoreBlockedException(storeName, status, "Unexpected HTTP error status");
             }
 
-            List<ProductListing> parsed = parseLiveResponse(query, body, searchUrl);
-            if (parsed.isEmpty()) {
-                throw new StoreBlockedException(
-                        storeName,
-                        status,
-                        "Dynamic JS storefront returned no static product listings");
-            }
-            return parsed;
+            return parseLiveResponse(query, body, searchUrl);
         } catch (StoreBlockedException e) {
             throw e;
         } catch (InterruptedException e) {
@@ -171,7 +164,7 @@ public abstract class AbstractGroceryScraper implements GroceryScraper {
         String searchUrl = buildSearchUrl(URLEncoder.encode(query.trim(), StandardCharsets.UTF_8));
         return HttpRequest.newBuilder()
                 .uri(URI.create(searchUrl))
-                .timeout(Duration.ofSeconds(3))
+                .timeout(Duration.ofSeconds(6))
                 .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
                 .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
                 .header("Accept-Language", "en-US,en;q=0.9")

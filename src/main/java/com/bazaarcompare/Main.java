@@ -22,8 +22,19 @@ public class Main {
     public static void main(String[] args) {
         ComparisonEngine engine = new ComparisonEngine();
 
-        if (args.length > 0 && "--cli".equalsIgnoreCase(args[0])) {
-            runCliDemo(engine);
+        boolean cli = false;
+        boolean live = false;
+        for (String arg : args) {
+            if ("--cli".equalsIgnoreCase(arg)) {
+                cli = true;
+            } else if ("--live".equalsIgnoreCase(arg)) {
+                live = true;
+            }
+        }
+        if (cli) {
+            runCliDemo(engine, live
+                    ? ComparisonEngine.ScrapeMode.LIVE_WITH_FALLBACK
+                    : ComparisonEngine.ScrapeMode.DEMO_SNAPSHOT);
             return;
         }
 
@@ -38,10 +49,10 @@ public class Main {
         });
     }
 
-    private static void runCliDemo(ComparisonEngine engine) {
-        System.out.println("=== BazaarCompare BD (CLI Demo) ===");
+    private static void runCliDemo(ComparisonEngine engine, ComparisonEngine.ScrapeMode mode) {
+        System.out.println("=== BazaarCompare BD (CLI Demo — " + mode.getDisplayName() + ") ===");
         ComparisonEngine.SearchReport search = engine.searchAcrossStores(
-                "Mosur Dal", ComparisonEngine.ScrapeMode.DEMO_SNAPSHOT, Set.of());
+                "Mosur Dal", mode, Set.of());
         System.out.println("\n[Unit-Normalized Search: Mosur Dal]");
         for (ProductListing listing : search.getListings()) {
             System.out.println("  " + listing);
@@ -58,7 +69,12 @@ public class Main {
                     new BasketItem("Tea", NormalizedQuantity.parse("400 gm"))
             );
             ComparisonEngine.ComparisonReport report = engine.compareBasket(
-                    basket, ComparisonEngine.ScrapeMode.DEMO_SNAPSHOT, Set.of());
+                    basket, mode, Set.of());
+            if (mode != ComparisonEngine.ScrapeMode.DEMO_SNAPSHOT) {
+                System.out.println("\n[Store Statuses]");
+                report.getStoreStatuses().forEach((store, status) ->
+                        System.out.println("  " + store + ": " + status.getState() + " (" + status.getMessage() + ")"));
+            }
             BasketResult single = report.getSingleStoreResult();
             BasketResult split = report.getSplitCartResult();
             System.out.printf("%nSingle-Store Total : ৳%.2f (Delivery: ৳%.2f)%n",

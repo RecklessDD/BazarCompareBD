@@ -42,7 +42,7 @@ public class AgoraScraper extends AbstractGroceryScraper {
         String searchUrl = buildSearchUrl(base64Query);
         return java.net.http.HttpRequest.newBuilder()
                 .uri(java.net.URI.create(searchUrl))
-                .timeout(java.time.Duration.ofSeconds(4))
+                .timeout(java.time.Duration.ofSeconds(6))
                 .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
                 .header("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
                 .GET()
@@ -54,15 +54,34 @@ public class AgoraScraper extends AbstractGroceryScraper {
         if (!liveMode) {
             return super.search(query, false);
         }
-        try {
-            return super.search(query, true);
-        } catch (StoreBlockedException firstAttempt) {
-            String simplified = simplifyQueryForAgora(query);
-            if (simplified != null && !simplified.equalsIgnoreCase(query.trim())) {
-                return super.search(simplified, true);
-            }
-            throw firstAttempt;
+        List<ProductListing> primary = super.search(query, true);
+        if (!primary.isEmpty()) {
+            return primary;
         }
+        String simplified = simplifyQueryForAgora(query);
+        if (simplified != null && !simplified.equalsIgnoreCase(query.trim())) {
+            List<ProductListing> fallback = super.search(simplified, true);
+            List<ProductListing> filtered = new ArrayList<>();
+            for (ProductListing listing : fallback) {
+                if (LiveHtmlParser.isRelevantGroceryMatch(query, listing.getProductName(), null, null)) {
+                    try {
+                        filtered.add(new ProductListing(
+                                listing.getStoreName(),
+                                listing.getProductName(),
+                                query,
+                                listing.getRawPriceText(),
+                                listing.getQuantity().getRawText(),
+                                listing.isInStock(),
+                                true,
+                                listing.getProductUrl()));
+                    } catch (UnitParseException ignored) {
+                        // Keep only valid listings.
+                    }
+                }
+            }
+            return filtered;
+        }
+        return primary;
     }
 
     private static String simplifyQueryForAgora(String query) {
@@ -71,7 +90,10 @@ public class AgoraScraper extends AbstractGroceryScraper {
             return "egg";
         }
         if (lower.contains("mosur")) {
-            return "masoor";
+            return "moshur";
+        }
+        if (lower.contains("broiler") && lower.contains("chicken")) {
+            return "broiler";
         }
         if (lower.endsWith("s") && lower.length() > 4) {
             return lower.substring(0, lower.length() - 1);
@@ -95,7 +117,14 @@ public class AgoraScraper extends AbstractGroceryScraper {
             }
 
             String productName = unescapeHtml(subMatcher.group(1).replaceAll("\\s+", " ").trim());
-            String priceVal = priceMatcher.group(1).trim();
+            if (!LiveHtmlParser.isRelevantGroceryMatch(query, productName, null, null)) {
+                continue;
+            }
+
+            String cleanPrice = formatCleanPrice(priceMatcher.group(1).trim());
+            if (cleanPrice == null) {
+                continue;
+            }
             boolean inStock = !buttonAttrs.toLowerCase(Locale.ROOT).contains("disabled");
 
             String unitText = resolveUnitText(productName);
@@ -108,7 +137,7 @@ public class AgoraScraper extends AbstractGroceryScraper {
                         getStoreName(),
                         productName,
                         query,
-                        "৳ " + priceVal,
+                        cleanPrice,
                         unitText,
                         inStock,
                         true,
@@ -120,25 +149,51 @@ public class AgoraScraper extends AbstractGroceryScraper {
         return results;
     }
 
+    private static String formatCleanPrice(String rawPriceVal) {
+        try {
+            double price = Double.parseDouble(rawPriceVal);
+            if (price <= 0) {
+                return null;
+            }
+            if (Math.abs(price - Math.rint(price)) < 0.005) {
+                return "৳" + Math.round(price);
+            }
+            return String.format(Locale.ROOT, "৳%.2f", price);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
     private static String resolveUnitText(String productName) {
+        String lower = productName.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(" per kg") || lower.endsWith(" (kg)")) {
+            return "1 kg";
+        }
+        if (lower.endsWith(" per ltr") || lower.endsWith(" (ltr)")) {
+            return "1 L";
+        }
+        if (lower.contains("egg")
+                && (lower.contains("/pc") || lower.contains("per pc") || lower.contains("per/pc"))
+                && !lower.matches(".*\\b\\d+\\s*(?:pcs|dozen|hali)\\b.*")) {
+            return "1 pc";
+        }
+
         try {
             NormalizedQuantity.parse(productName);
             return productName;
         } catch (UnitParseException ignored) {
         }
 
-        String lower = productName.toLowerCase(Locale.ROOT);
-        if (lower.contains("per kg") || lower.contains("per/kg") || lower.contains("loose")) {
-            if (lower.contains("per/pc") || lower.contains("per pc")) {
-                return "1 pc";
-            }
+        if (lower.contains("per/pc") || lower.contains("per pc") || lower.contains("/pc")) {
+            return "1 pc";
+        }
+        if (lower.contains("per kg") || lower.contains("per/kg") || lower.contains("loose")
+                || lower.endsWith("/kg") || lower.endsWith(" kg")) {
             return "1 kg";
         }
-        if (lower.contains("per ltr") || lower.contains("per/ltr")) {
+        if (lower.contains("per ltr") || lower.contains("per/ltr")
+                || lower.endsWith("/ltr") || lower.endsWith(" ltr")) {
             return "1 L";
-        }
-        if (lower.contains("per/pc") || lower.contains("per pc")) {
-            return "1 pc";
         }
         return null;
     }

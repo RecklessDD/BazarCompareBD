@@ -13,12 +13,24 @@ import java.util.regex.Pattern;
  */
 public final class NormalizedQuantity implements Comparable<NormalizedQuantity> {
 
-    // Matches optional multipack multiplier ("2 x 500 gm") or single quantity ("± 500 gm", "1.5 Ltr")
+    // Matches optional multipack multiplier ("2 x 500 gm", "60*8g") or single quantity ("± 500 gm", "1.5 Ltr")
     private static final Pattern MULTIPACK_PATTERN = Pattern.compile(
-            "(\\d+(?:\\.\\d+)?)\\s*[xX×]\\s*(\\d+(?:\\.\\d+)?)\\s*([a-zA-Z]+)"
+            "(\\d+(?:\\.\\d+)?)\\s*[xX×*]\\s*(\\d+(?:\\.\\d+)?)\\s*([a-zA-Z]+)(?![0-9])"
     );
     private static final Pattern QUANTITY_PATTERN = Pattern.compile(
-            "(\\d+(?:\\.\\d+)?)\\s*([a-zA-Z]+)"
+            "(\\d+(?:\\.\\d+)?)\\s*([a-zA-Z]+)(?![0-9])"
+    );
+    private static final Pattern INLINE_TOLERANCE_PAREN = Pattern.compile(
+            "\\(\\s*±\\s*\\)\\s*\\d+(?:\\.\\d+)?"
+    );
+    private static final Pattern TOLERANCE_PHRASE = Pattern.compile(
+            "(?:±|\\+-|\\+/-)\\s*\\d+(?:\\.\\d+)?\\s*[a-zA-Z]+(?![0-9])"
+    );
+    private static final Pattern SEPARATE_COUNT_TOKEN = Pattern.compile(
+            "(?i)\\b\\d+(?:\\.\\d+)?\\s*(?:pcs|pc|dozen|doz|dz|hali)\\b"
+    );
+    private static final Pattern PER_PIECE_WEIGHT = Pattern.compile(
+            "(?i)\\d+(?:-\\d+)?(?:\\.\\d+)?\\s*(?:g|gm|gms|gram|grams)\\s*(?:/\\s*|\\s+)pc\\b"
     );
 
     private final String rawText;
@@ -44,7 +56,35 @@ public final class NormalizedQuantity implements Comparable<NormalizedQuantity> 
             throw new UnitParseException(String.valueOf(rawText), "Empty quantity text");
         }
 
-        String cleaned = rawText
+        String candidate = INLINE_TOLERANCE_PAREN.matcher(rawText).replaceAll("");
+        String withoutTolerance = TOLERANCE_PHRASE.matcher(candidate).replaceAll(" ");
+        if (!withoutTolerance.equals(candidate)) {
+            NormalizedQuantity parsed = tryParseCore(rawText, withoutTolerance);
+            if (parsed != null) {
+                return parsed;
+            }
+        }
+
+        if (SEPARATE_COUNT_TOKEN.matcher(candidate).find()) {
+            String withoutPerPiece = PER_PIECE_WEIGHT.matcher(candidate).replaceAll(" ");
+            if (!withoutPerPiece.equals(candidate)) {
+                NormalizedQuantity parsed = tryParseCore(rawText, withoutPerPiece);
+                if (parsed != null) {
+                    return parsed;
+                }
+            }
+        }
+
+        NormalizedQuantity parsed = tryParseCore(rawText, candidate);
+        if (parsed != null) {
+            return parsed;
+        }
+
+        throw new UnitParseException(rawText, "No recognized numeric amount and unit (gm, kg, ml, L, pcs, hali, dozen)");
+    }
+
+    private static NormalizedQuantity tryParseCore(String rawText, String candidate) throws UnitParseException {
+        String cleaned = candidate
                 .replace("±", " ")
                 .replaceAll("(?i)\\b(approx\\.?|net\\s*wt\\.?|around)\\b", " ")
                 .trim();
@@ -72,8 +112,7 @@ public final class NormalizedQuantity implements Comparable<NormalizedQuantity> 
                 return new NormalizedQuantity(rawText, amount, parsedUnit);
             }
         }
-
-        throw new UnitParseException(rawText, "No recognized numeric amount and unit (gm, kg, ml, L, pcs, hali, dozen)");
+        return null;
     }
 
     /**

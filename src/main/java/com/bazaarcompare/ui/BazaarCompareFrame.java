@@ -92,8 +92,10 @@ public final class BazaarCompareFrame extends JFrame {
     private final JTextArea labOutputArea = new JTextArea(12, 50);
 
     // Footer status strip
-    private final JPanel statusStrip = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 4));
+    private final JPanel statusStrip = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
     private final JTabbedPane tabbedPane = new JTabbedPane();
+    private int searchGeneration = 0;
+    private int optimizeGeneration = 0;
 
     public BazaarCompareFrame(ComparisonEngine engine) {
         super("BazaarCompare BD — Grocery Price & Basket Optimizer");
@@ -171,6 +173,14 @@ public final class BazaarCompareFrame extends JFrame {
         modeLabel.setForeground(Color.WHITE);
         modeLabel.setFont(Theme.FONT_BOLD);
         modeCombo.setFont(Theme.FONT_BODY);
+        modeCombo.addActionListener(e -> {
+            int tab = tabbedPane.getSelectedIndex();
+            if (tab == 0) {
+                runSearchAsync();
+            } else if (tab == 1 && !basketItems.isEmpty()) {
+                runOptimizeAsync();
+            }
+        });
         controls.add(modeLabel);
         controls.add(modeCombo);
 
@@ -519,7 +529,12 @@ public final class BazaarCompareFrame extends JFrame {
         }
         ComparisonEngine.ScrapeMode mode = (ComparisonEngine.ScrapeMode) modeCombo.getSelectedItem();
         Set<String> enabled = getSelectedStores();
-        searchSummaryLabel.setText("Searching across " + enabled.size() + " stores...");
+        if (enabled.isEmpty()) {
+            searchSummaryLabel.setText("Select at least one active store in the header to search.");
+            return;
+        }
+        final int gen = ++searchGeneration;
+        searchSummaryLabel.setText("Searching across " + enabled.size() + " stores (" + mode.getDisplayName() + ")...");
 
         new SwingWorker<ComparisonEngine.SearchReport, Void>() {
             @Override
@@ -529,6 +544,9 @@ public final class BazaarCompareFrame extends JFrame {
 
             @Override
             protected void done() {
+                if (gen != searchGeneration) {
+                    return;
+                }
                 try {
                     ComparisonEngine.SearchReport report = get();
                     updateSearchTable(report);
@@ -562,16 +580,34 @@ public final class BazaarCompareFrame extends JFrame {
             });
         }
 
+        String statusSummary = summarizeStatusCounts(report.getStoreStatuses());
         if (currentSearchListings.isEmpty()) {
-            searchSummaryLabel.setText("No listings found for '" + report.getQuery() + "' in selected stores.");
+            long blockedCount = report.getStoreStatuses().values().stream()
+                    .filter(s -> s.getState() == ComparisonEngine.StoreStatusState.BLOCKED)
+                    .count();
+            long notFoundCount = report.getStoreStatuses().values().stream()
+                    .filter(s -> s.getState() == ComparisonEngine.StoreStatusState.NOT_FOUND)
+                    .count();
+            if (blockedCount > 0) {
+                searchSummaryLabel.setText(String.format(
+                        "No listings found for '%s' (%d store(s) blocked — switch to Live+Fallback or Snapshot).",
+                        report.getQuery(), blockedCount));
+            } else if (notFoundCount > 0) {
+                searchSummaryLabel.setText(String.format(
+                        "No matching products found for '%s' (%d store(s) returned no matches).",
+                        report.getQuery(), notFoundCount));
+            } else {
+                searchSummaryLabel.setText("No listings found for '" + report.getQuery() + "' in selected stores.");
+            }
         } else {
             ProductListing best = currentSearchListings.stream()
                     .filter(ProductListing::isInStock)
                     .findFirst()
                     .orElse(currentSearchListings.get(0));
             searchSummaryLabel.setText(String.format(
-                    "Found %d listings • Best unit value: %s at %s (৳%.2f/%s)",
+                    "Found %d listings%s • Best: %s at %s (৳%.2f/%s)",
                     currentSearchListings.size(),
+                    statusSummary,
                     best.getProductName(),
                     best.getStoreName(),
                     best.getNormalizedUnitPrice(),
@@ -579,12 +615,48 @@ public final class BazaarCompareFrame extends JFrame {
         }
     }
 
+    private static String summarizeStatusCounts(Map<String, ComparisonEngine.StoreScrapeStatus> statuses) {
+        int live = 0;
+        int notFound = 0;
+        int fallback = 0;
+        int blocked = 0;
+        for (ComparisonEngine.StoreScrapeStatus status : statuses.values()) {
+            switch (status.getState()) {
+                case LIVE -> live++;
+                case NOT_FOUND -> notFound++;
+                case BLOCKED_FALLBACK -> fallback++;
+                case BLOCKED -> blocked++;
+                case SNAPSHOT -> {
+                }
+            }
+        }
+        List<String> parts = new ArrayList<>();
+        if (live > 0) {
+            parts.add(live + " live");
+        }
+        if (notFound > 0) {
+            parts.add(notFound + " not found");
+        }
+        if (fallback > 0) {
+            parts.add(fallback + " fallback");
+        }
+        if (blocked > 0) {
+            parts.add(blocked + " blocked");
+        }
+        return parts.isEmpty() ? "" : " (" + String.join(", ", parts) + ")";
+    }
+
     private void addSearchItemToBasket() {
-        int row = searchTable.getSelectedRow();
         String queryText = searchField.getText().trim();
-        if (row >= 0 && row < currentSearchListings.size()) {
-            ProductListing selected = currentSearchListings.get(row);
-            queryText = selected.getProductName().split("\\(")[0].trim();
+        if (queryText.isEmpty()) {
+            int row = searchTable.getSelectedRow();
+            if (row >= 0 && row < currentSearchListings.size()) {
+                ProductListing selected = currentSearchListings.get(row);
+                queryText = selected.getProductName().split("\\(")[0].trim();
+            }
+        }
+        if (queryText.isEmpty()) {
+            return;
         }
         String rawQty = addFromSearchQtyField.getText().trim();
         try {
@@ -637,7 +709,8 @@ public final class BazaarCompareFrame extends JFrame {
         ComparisonEngine.ScrapeMode mode = (ComparisonEngine.ScrapeMode) modeCombo.getSelectedItem();
         Set<String> enabled = getSelectedStores();
         List<BasketItem> snapshotItems = new ArrayList<>(basketItems);
-        savingsBannerLabel.setText("Optimizing Single-Store vs. Split-Cart checkout...");
+        final int gen = ++optimizeGeneration;
+        savingsBannerLabel.setText("Optimizing Single-Store vs. Split-Cart (" + mode.getDisplayName() + ")...");
 
         new SwingWorker<ComparisonEngine.ComparisonReport, Void>() {
             @Override
@@ -647,6 +720,9 @@ public final class BazaarCompareFrame extends JFrame {
 
             @Override
             protected void done() {
+                if (gen != optimizeGeneration) {
+                    return;
+                }
                 try {
                     ComparisonEngine.ComparisonReport report = get();
                     updateOptimizationView(report);
@@ -663,8 +739,11 @@ public final class BazaarCompareFrame extends JFrame {
         BasketResult split = report.getSplitCartResult();
         BasketResult recommended = report.getRecommendedResult();
 
-        boolean splitWins = recommended == split && split.getGrandTotal() < single.getGrandTotal() - 1e-6;
-        boolean singleWins = recommended == single;
+        boolean hasAnyAllocation = !recommended.getStoreAllocations().isEmpty();
+        boolean splitWins = hasAnyAllocation
+                && recommended == split
+                && split.getGrandTotal() < single.getGrandTotal() - 1e-6;
+        boolean singleWins = hasAnyAllocation && recommended == single && !splitWins;
 
         singleCardPanel.setBackground(singleWins ? Theme.WINNER_BG : Theme.BG_CARD);
         singleCardPanel.setBorder(Theme.cardBorder(singleWins ? Theme.WINNER_BORDER : Theme.BORDER_LIGHT, 12));
@@ -685,7 +764,10 @@ public final class BazaarCompareFrame extends JFrame {
                 "Items: ৳%.2f + Delivery: ৳%.2f | Missing: %d",
                 split.getItemsTotal(), split.getDeliveryTotal(), split.getMissingItems().size()));
 
-        if (splitWins) {
+        if (!hasAnyAllocation) {
+            savingsBannerLabel.setText(
+                    "No selected stores could fulfill any basket items (check store blocks or switch to Live+Fallback / Snapshot).");
+        } else if (splitWins) {
             savingsBannerLabel.setText(String.format(
                     "Split-Cart across %d stores is optimal! Saves ৳%.2f over Single-Store (%s) even after delivery fees.",
                     split.getStoreCount(), report.getSavingsOverSingleStore(), singleStoreName));
@@ -697,7 +779,7 @@ public final class BazaarCompareFrame extends JFrame {
 
         receiptTableModel.setRowCount(0);
         appendReceiptRows("Recommended (" + recommended.getStrategyName() + ")", recommended);
-        if (recommended != single) {
+        if (recommended != single && !single.getStoreAllocations().isEmpty()) {
             appendReceiptRows("Alternative (Single-Store)", single);
         }
 
@@ -705,7 +787,8 @@ public final class BazaarCompareFrame extends JFrame {
         for (ComparisonEngine.StoreScrapeStatus status : report.getStoreStatuses().values()) {
             if (status.getState() == ComparisonEngine.StoreStatusState.BLOCKED
                     || status.getState() == ComparisonEngine.StoreStatusState.BLOCKED_FALLBACK) {
-                alerts.append("• ").append(status.getMessage()).append("\n");
+                alerts.append("• [").append(status.getState().name()).append("] ")
+                        .append(status.getMessage()).append("\n");
             }
         }
         for (String warning : single.getWarnings()) {
@@ -786,8 +869,22 @@ public final class BazaarCompareFrame extends JFrame {
         prefix.setFont(Theme.FONT_BOLD);
         statusStrip.add(prefix);
 
+        if (statuses.isEmpty()) {
+            JLabel none = new JLabel("No active stores selected");
+            none.setFont(Theme.FONT_SUBTITLE);
+            none.setForeground(Theme.TEXT_MUTED);
+            statusStrip.add(none);
+        }
+
         for (ComparisonEngine.StoreScrapeStatus status : statuses.values()) {
-            JLabel badge = new JLabel(status.getStoreName() + ": " + status.getState().name());
+            String badgeText = switch (status.getState()) {
+                case LIVE -> status.getStoreName() + ": LIVE";
+                case SNAPSHOT -> status.getStoreName() + ": SNAPSHOT";
+                case NOT_FOUND -> status.getStoreName() + ": Not Found";
+                case BLOCKED_FALLBACK -> status.getStoreName() + ": BLOCKED_FALLBACK";
+                case BLOCKED -> status.getStoreName() + ": BLOCKED";
+            };
+            JLabel badge = new JLabel(badgeText);
             badge.setFont(Theme.FONT_SUBTITLE);
             badge.setOpaque(true);
             badge.setBorder(BorderFactory.createEmptyBorder(3, 8, 3, 8));
@@ -800,6 +897,10 @@ public final class BazaarCompareFrame extends JFrame {
                 case SNAPSHOT -> {
                     badge.setBackground(new Color(230, 240, 250));
                     badge.setForeground(new Color(30, 64, 175));
+                }
+                case NOT_FOUND -> {
+                    badge.setBackground(new Color(241, 245, 249));
+                    badge.setForeground(new Color(71, 85, 105));
                 }
                 case BLOCKED_FALLBACK -> {
                     badge.setBackground(Theme.WARN_BG);

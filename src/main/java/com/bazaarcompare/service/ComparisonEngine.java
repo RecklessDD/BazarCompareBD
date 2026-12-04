@@ -19,7 +19,9 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
@@ -59,6 +61,7 @@ public class ComparisonEngine {
     public enum StoreStatusState {
         LIVE,
         SNAPSHOT,
+        NOT_FOUND,
         BLOCKED_FALLBACK,
         BLOCKED
     }
@@ -211,20 +214,90 @@ public class ComparisonEngine {
         Map<String, GroceryScraper> activeScrapers = filterActiveScrapers(enabledStores);
         Map<String, StoreScrapeStatus> overallStatuses = new LinkedHashMap<>();
         Map<BasketItem, Map<String, List<ProductListing>>> listingsByItem = new LinkedHashMap<>();
+        if (basketItems.isEmpty() || activeScrapers.isEmpty()) {
+            for (BasketItem item : basketItems) {
+                listingsByItem.put(item, Map.of());
+            }
+            BasketResult singleStoreResult = singleStoreStrategy.optimize(basketItems, listingsByItem, activeScrapers);
+            BasketResult splitCartResult = splitCartStrategy.optimize(basketItems, listingsByItem, activeScrapers);
+            return new ComparisonReport(singleStoreResult, splitCartResult, overallStatuses);
+        }
+
+        Map<String, String> uniqueQueriesByKey = new LinkedHashMap<>();
+        for (BasketItem item : basketItems) {
+            String key = normalizeQueryKey(item.getQuery());
+            uniqueQueriesByKey.putIfAbsent(key, item.getQuery());
+        }
+        List<String> uniqueQueries = new ArrayList<>(uniqueQueriesByKey.values());
+        Map<String, Map<String, List<ProductListing>>> listingsByQueryKey = new LinkedHashMap<>();
+        Map<String, List<StoreScrapeStatus>> statusesByStore = new LinkedHashMap<>();
+        for (String storeName : activeScrapers.keySet()) {
+            statusesByStore.put(storeName, new ArrayList<>());
+        }
 
         Map<String, StoreScrapeStatus> blockedCache = new ConcurrentHashMap<>();
 
+        if (mode == ScrapeMode.DEMO_SNAPSHOT || uniqueQueries.size() == 1) {
+            for (String query : uniqueQueries) {
+                Map<String, StoreScrapeStatus> itemStatuses = new LinkedHashMap<>();
+                Map<String, List<ProductListing>> perStore = fetchInParallel(
+                        query, mode, activeScrapers, itemStatuses, blockedCache);
+                listingsByQueryKey.put(normalizeQueryKey(query), perStore);
+                for (Map.Entry<String, StoreScrapeStatus> e : itemStatuses.entrySet()) {
+                    statusesByStore.computeIfAbsent(e.getKey(), k -> new ArrayList<>()).add(e.getValue());
+                }
+            }
+        } else {
+            // Probe first query across all stores to detect site-wide blocks before fanning out remaining queries.
+            String firstQuery = uniqueQueries.get(0);
+            Map<String, StoreScrapeStatus> firstStatuses = new LinkedHashMap<>();
+            listingsByQueryKey.put(normalizeQueryKey(firstQuery),
+                    fetchInParallel(firstQuery, mode, activeScrapers, firstStatuses, blockedCache));
+            for (Map.Entry<String, StoreScrapeStatus> e : firstStatuses.entrySet()) {
+                statusesByStore.computeIfAbsent(e.getKey(), k -> new ArrayList<>()).add(e.getValue());
+            }
+
+            List<String> remainingQueries = uniqueQueries.subList(1, uniqueQueries.size());
+            int poolSize = Math.min(Math.max(activeScrapers.size() * 2, 5), 10);
+            try (ExecutorService executor = Executors.newFixedThreadPool(poolSize)) {
+                Map<String, Map<String, Future<StoreFetchOutcome>>> futuresByQuery = new LinkedHashMap<>();
+                for (String query : remainingQueries) {
+                    Map<String, Future<StoreFetchOutcome>> perStoreFutures = new LinkedHashMap<>();
+                    for (GroceryScraper scraper : activeScrapers.values()) {
+                        perStoreFutures.put(scraper.getStoreName(), executor.submit(() ->
+                                fetchFromSingleStore(scraper, query, mode, true, blockedCache)));
+                    }
+                    futuresByQuery.put(query, perStoreFutures);
+                }
+
+                for (Map.Entry<String, Map<String, Future<StoreFetchOutcome>>> qEntry : futuresByQuery.entrySet()) {
+                    String query = qEntry.getKey();
+                    Map<String, List<ProductListing>> perStore = new LinkedHashMap<>();
+                    for (Map.Entry<String, Future<StoreFetchOutcome>> sEntry : qEntry.getValue().entrySet()) {
+                        String storeName = sEntry.getKey();
+                        StoreFetchOutcome outcome = resolveFutureOutcome(storeName, sEntry.getValue());
+                        perStore.put(storeName, outcome.listings);
+                        statusesByStore.computeIfAbsent(storeName, k -> new ArrayList<>()).add(outcome.status);
+                    }
+                    listingsByQueryKey.put(normalizeQueryKey(query), perStore);
+                }
+            }
+        }
+
         for (BasketItem item : basketItems) {
-            Map<String, StoreScrapeStatus> itemStatuses = new LinkedHashMap<>();
-            Map<String, List<ProductListing>> perStore = fetchInParallel(
-                    item.getQuery(), mode, activeScrapers, itemStatuses, blockedCache);
-            listingsByItem.put(item, perStore);
-            mergeStatuses(overallStatuses, itemStatuses);
+            listingsByItem.put(item, listingsByQueryKey.getOrDefault(normalizeQueryKey(item.getQuery()), Map.of()));
+        }
+        for (Map.Entry<String, List<StoreScrapeStatus>> entry : statusesByStore.entrySet()) {
+            overallStatuses.put(entry.getKey(), summarizeStoreStatuses(entry.getKey(), entry.getValue()));
         }
 
         BasketResult singleStoreResult = singleStoreStrategy.optimize(basketItems, listingsByItem, activeScrapers);
         BasketResult splitCartResult = splitCartStrategy.optimize(basketItems, listingsByItem, activeScrapers);
         return new ComparisonReport(singleStoreResult, splitCartResult, overallStatuses);
+    }
+
+    private static String normalizeQueryKey(String query) {
+        return query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
     }
 
     private Map<String, GroceryScraper> filterActiveScrapers(Set<String> enabledStores) {
@@ -262,23 +335,28 @@ public class ComparisonEngine {
 
             for (Map.Entry<String, Future<StoreFetchOutcome>> entry : futures.entrySet()) {
                 String storeName = entry.getKey();
-                try {
-                    StoreFetchOutcome outcome = entry.getValue().get();
-                    results.put(storeName, outcome.listings);
-                    statusesOut.put(storeName, outcome.status);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    results.put(storeName, List.of());
-                    statusesOut.put(storeName, new StoreScrapeStatus(
-                            storeName, StoreStatusState.BLOCKED, "Interrupted"));
-                } catch (ExecutionException e) {
-                    results.put(storeName, List.of());
-                    statusesOut.put(storeName, new StoreScrapeStatus(
-                            storeName, StoreStatusState.BLOCKED, e.getCause().getMessage()));
-                }
+                StoreFetchOutcome outcome = resolveFutureOutcome(storeName, entry.getValue());
+                results.put(storeName, outcome.listings);
+                statusesOut.put(storeName, outcome.status);
             }
         }
         return results;
+    }
+
+    private StoreFetchOutcome resolveFutureOutcome(String storeName, Future<StoreFetchOutcome> future) {
+        try {
+            return future.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new StoreFetchOutcome(
+                    List.of(),
+                    new StoreScrapeStatus(storeName, StoreStatusState.BLOCKED, "Interrupted"));
+        } catch (ExecutionException e) {
+            String msg = e.getCause() != null ? e.getCause().getMessage() : e.getMessage();
+            return new StoreFetchOutcome(
+                    List.of(),
+                    new StoreScrapeStatus(storeName, StoreStatusState.BLOCKED, msg));
+        }
     }
 
     private StoreFetchOutcome fetchFromSingleStore(
@@ -304,6 +382,11 @@ public class ComparisonEngine {
 
         try {
             List<ProductListing> live = scraper.search(query, true);
+            if (live.isEmpty()) {
+                return new StoreFetchOutcome(
+                        List.of(),
+                        new StoreScrapeStatus(storeName, StoreStatusState.NOT_FOUND, "No matching products found"));
+            }
             return new StoreFetchOutcome(
                     live,
                     new StoreScrapeStatus(storeName, StoreStatusState.LIVE, "Fetched live listings"));
@@ -313,30 +396,69 @@ public class ComparisonEngine {
                         storeName,
                         StoreStatusState.BLOCKED_FALLBACK,
                         blocked.getMessage() + " -> using snapshot");
-                if (blockedCache instanceof ConcurrentHashMap) {
+                if (blockedCache instanceof ConcurrentHashMap && isCacheableStoreBlock(blocked)) {
                     blockedCache.putIfAbsent(storeName, status);
                 }
                 return new StoreFetchOutcome(scraper.getSnapshotListings(query), status);
             }
             StoreScrapeStatus status = new StoreScrapeStatus(
                     storeName, StoreStatusState.BLOCKED, blocked.getMessage());
-            if (blockedCache instanceof ConcurrentHashMap) {
+            if (blockedCache instanceof ConcurrentHashMap && isCacheableStoreBlock(blocked)) {
                 blockedCache.putIfAbsent(storeName, status);
             }
             return new StoreFetchOutcome(List.of(), status);
         }
     }
 
-    private void mergeStatuses(
-            Map<String, StoreScrapeStatus> overall,
-            Map<String, StoreScrapeStatus> latest) {
-        for (Map.Entry<String, StoreScrapeStatus> entry : latest.entrySet()) {
-            StoreScrapeStatus incoming = entry.getValue();
-            StoreScrapeStatus existing = overall.get(entry.getKey());
-            if (existing == null || incoming.getState() == StoreStatusState.BLOCKED) {
-                overall.put(entry.getKey(), incoming);
+    private static boolean isCacheableStoreBlock(StoreBlockedException blocked) {
+        if (blocked.getStatusCode() != 200) {
+            return true;
+        }
+        String msg = blocked.getMessage();
+        return msg != null && (msg.contains("Cloudflare") || msg.contains("CAPTCHA"));
+    }
+
+    private StoreScrapeStatus summarizeStoreStatuses(String storeName, List<StoreScrapeStatus> statuses) {
+        if (statuses.isEmpty()) {
+            return new StoreScrapeStatus(storeName, StoreStatusState.SNAPSHOT, "Loaded local snapshot");
+        }
+        int liveCount = 0;
+        int notFoundCount = 0;
+        int fallbackCount = 0;
+        int blockedCount = 0;
+        StoreScrapeStatus lastNonLive = null;
+        for (StoreScrapeStatus status : statuses) {
+            switch (status.getState()) {
+                case LIVE -> liveCount++;
+                case NOT_FOUND -> notFoundCount++;
+                case BLOCKED_FALLBACK -> {
+                    fallbackCount++;
+                    lastNonLive = status;
+                }
+                case BLOCKED -> {
+                    blockedCount++;
+                    lastNonLive = status;
+                }
+                case SNAPSHOT -> {
+                }
             }
         }
+        if (liveCount > 0) {
+            String msg = (notFoundCount == 0 && fallbackCount == 0 && blockedCount == 0)
+                    ? "Fetched live listings for all items"
+                    : String.format(Locale.ROOT, "Fetched live listings (%d/%d queries live)", liveCount, statuses.size());
+            return new StoreScrapeStatus(storeName, StoreStatusState.LIVE, msg);
+        }
+        if (notFoundCount == statuses.size()) {
+            return new StoreScrapeStatus(storeName, StoreStatusState.NOT_FOUND, "No matching products found");
+        }
+        if (lastNonLive != null) {
+            return lastNonLive;
+        }
+        if (notFoundCount > 0) {
+            return new StoreScrapeStatus(storeName, StoreStatusState.NOT_FOUND, "No matching products found");
+        }
+        return statuses.get(statuses.size() - 1);
     }
 
     private record StoreFetchOutcome(List<ProductListing> listings, StoreScrapeStatus status) {

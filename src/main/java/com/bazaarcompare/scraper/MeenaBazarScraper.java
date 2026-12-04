@@ -34,11 +34,11 @@ public class MeenaBazarScraper extends AbstractGroceryScraper {
     protected HttpRequest buildLiveRequest(String query) {
         String safeQuery = query.trim().replace("\\", "\\\\").replace("\"", "\\\"");
         String payload = String.format(
-                "{\"StartSl\":1,\"NoOfItem\":20,\"TagName\":\"%s\",\"ThumbSize\":\"lg\",\"SubUnitId\":2,\"AreaId\":0}",
+                "{\"StartSl\":1,\"NoOfItem\":40,\"TagName\":\"%s\",\"ThumbSize\":\"lg\",\"SubUnitId\":2,\"AreaId\":0}",
                 safeQuery);
         return HttpRequest.newBuilder()
                 .uri(URI.create(SEARCH_API_URL))
-                .timeout(Duration.ofSeconds(4))
+                .timeout(Duration.ofSeconds(6))
                 .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
@@ -59,7 +59,6 @@ public class MeenaBazarScraper extends AbstractGroceryScraper {
         }
 
         List<String> objects = extractJsonObjects(body, arrayStart);
-        String[] queryTokens = query.toLowerCase(Locale.ROOT).trim().split("\\s+");
 
         for (String obj : objects) {
             String displayName = extractString(obj, "ItemDisplayName");
@@ -67,7 +66,8 @@ public class MeenaBazarScraper extends AbstractGroceryScraper {
                 continue;
             }
             String category = extractString(obj, "ItemCategoryName");
-            if (isNonFoodCategory(category)) {
+            String subCategory = extractString(obj, "ItemSubCategoryName");
+            if (!LiveHtmlParser.isRelevantGroceryMatch(query, displayName, category, subCategory)) {
                 continue;
             }
 
@@ -91,10 +91,6 @@ public class MeenaBazarScraper extends AbstractGroceryScraper {
                 continue;
             }
 
-            if (!isRelevantMatch(displayName, category, queryTokens)) {
-                continue;
-            }
-
             try {
                 results.add(new ProductListing(
                         getStoreName(),
@@ -114,34 +110,6 @@ public class MeenaBazarScraper extends AbstractGroceryScraper {
             }
         }
         return results;
-    }
-
-    private static boolean isNonFoodCategory(String category) {
-        if (category == null) {
-            return false;
-        }
-        String lower = category.toLowerCase(Locale.ROOT);
-        return lower.contains("personal")
-                || lower.contains("beauty")
-                || lower.contains("cosmetic")
-                || lower.contains("household")
-                || lower.contains("cleaning");
-    }
-
-    private static boolean isRelevantMatch(String displayName, String category, String[] queryTokens) {
-        String hay = (displayName + " " + (category == null ? "" : category)).toLowerCase(Locale.ROOT);
-        for (String token : queryTokens) {
-            if (hay.contains(token)) {
-                return true;
-            }
-            if ("miniket".equals(token) && hay.contains("minicate")) {
-                return true;
-            }
-            if ("dal".equals(token) && hay.contains("lentil")) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static String resolveUnitText(String displayName, String apiUnit) {
@@ -218,7 +186,13 @@ public class MeenaBazarScraper extends AbstractGroceryScraper {
         Matcher m = STRING_FIELD.matcher(obj);
         while (m.find()) {
             if (field.equals(m.group(1))) {
-                return m.group(2).replace("\\/", "/").replace("\\\"", "\"");
+                return m.group(2)
+                        .replace("\\/", "/")
+                        .replace("\\\"", "\"")
+                        .replace("\\u00a0", " ")
+                        .replace("\\u00A0", " ")
+                        .replaceAll("\\s+", " ")
+                        .trim();
             }
         }
         return null;
