@@ -5,7 +5,9 @@ import com.bazaarcompare.model.NormalizedQuantity;
 import com.bazaarcompare.model.ProductListing;
 
 import java.net.URI;
+import java.net.URLDecoder;
 import java.net.http.HttpRequest;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -115,6 +117,7 @@ public class ChaldalScraper extends AbstractGroceryScraper {
             String productUrl = (slug != null && !slug.isBlank())
                     ? "https://chaldal.com/" + slug
                     : searchUrl;
+            String imageUrl = resolveImageUrl(fields.get("picturesUrls"));
 
             try {
                 results.add(new ProductListing(
@@ -124,8 +127,8 @@ public class ChaldalScraper extends AbstractGroceryScraper {
                         String.format(Locale.ROOT, "৳%.2f", price),
                         unitText,
                         inStock,
-                        true,
-                        productUrl));
+                        productUrl,
+                        imageUrl));
             } catch (UnitParseException ignored) {
                 // Skip listings without a valid unit.
             }
@@ -471,31 +474,42 @@ public class ChaldalScraper extends AbstractGroceryScraper {
         return -1;
     }
 
+    private static String resolveImageUrl(String picturesArrayJson) {
+        String rawUrl = extractFirstJsonString(picturesArrayJson);
+        if (rawUrl == null || rawUrl.isBlank()) {
+            return "";
+        }
+        int queryStart = rawUrl.indexOf('?');
+        if (queryStart >= 0) {
+            String query = rawUrl.substring(queryStart + 1);
+            for (String param : query.split("&")) {
+                if (param.startsWith("src=")) {
+                    String decoded = URLDecoder.decode(param.substring(4), StandardCharsets.UTF_8);
+                    if (decoded.startsWith("http://") || decoded.startsWith("https://")) {
+                        return decoded;
+                    }
+                }
+            }
+        }
+        return rawUrl;
+    }
+
+    private static String extractFirstJsonString(String arrayJson) {
+        if (arrayJson == null || !arrayJson.startsWith("[")) {
+            return null;
+        }
+        int i = skipWhitespace(arrayJson, 1);
+        if (i < arrayJson.length() && arrayJson.charAt(i) == '"') {
+            int[] nextIdx = new int[1];
+            return readJsonString(arrayJson, i, nextIdx);
+        }
+        return null;
+    }
+
     private static int skipWhitespace(String s, int idx) {
         while (idx < s.length() && Character.isWhitespace(s.charAt(idx))) {
             idx++;
         }
         return idx;
-    }
-
-    @Override
-    protected List<ProductListing> buildSnapshotCatalog() {
-        String url = "https://chaldal.com";
-        return List.of(
-                listing("Chaldal Premium Miniket Rice", "rice miniket staple", "৳ 72", "1 kg", true, url),
-                listing("Chaldal Premium Miniket Rice (5kg Bag)", "rice miniket staple", "৳ 345", "5 kg", true, url),
-                listing("Rupchanda Fortified Soyabean Oil", "soyabean oil cooking", "৳ 175", "1 Ltr", true, url),
-                listing("Rupchanda Soyabean Oil Jar", "soyabean oil cooking", "৳ 860", "5 Ltr", true, url),
-                listing("Deshi Mosur Dal (Red Lentils)", "mosur dal lentils", "৳ 72", "500 gm", true, url),
-                listing("Chicken Eggs (Farm Lal Dim)", "eggs dim farm", "৳ 152", "12 pcs", true, url),
-                listing("Aarong Dairy UHT Liquid Milk", "milk dairy aarong", "৳ 95", "1 Ltr", true, url),
-                listing("Deshi Onion (Peyaj)", "onion peyaj vegetable", "৳ 58", "500 gm", true, url),
-                listing("Regular Potato (Gol Alu)", "potato alu vegetable", "৳ 48", "1 kg", true, url),
-                listing("Fresh Refined Sugar (Chini)", "sugar chini", "৳ 138", "1 kg", true, url),
-                listing("ACI Pure Vacuum Salt", "salt lobon aci", "৳ 40", "1 kg", true, url),
-                listing("Teer Whole Wheat Atta", "atta flour teer", "৳ 122", "2 kg", true, url),
-                listing("Broiler Chicken Skinless", "chicken meat broiler", "৳ 295", "1 kg", true, url),
-                listing("Ispahani Mirzapore Best Leaf Tea", "tea cha ispahani", "৳ 215", "400 gm", true, url)
-        );
     }
 }

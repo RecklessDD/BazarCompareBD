@@ -104,6 +104,7 @@ public class ShwapnoScraper extends AbstractGroceryScraper {
             String productUrl = (seName != null && !seName.isBlank())
                     ? "https://www.shwapno.com/" + seName
                     : searchUrl;
+            String imageUrl = extractImageUrl(prod.get("picture"));
 
             try {
                 results.add(new ProductListing(
@@ -113,8 +114,8 @@ public class ShwapnoScraper extends AbstractGroceryScraper {
                         String.format(Locale.ROOT, "৳%.2f", price),
                         unitText,
                         inStock,
-                        true,
-                        productUrl));
+                        productUrl,
+                        imageUrl));
             } catch (UnitParseException ignored) {
                 // Skip products without recognizable quantity units.
             }
@@ -124,6 +125,30 @@ public class ShwapnoScraper extends AbstractGroceryScraper {
             }
         }
         return results;
+    }
+
+    private static String extractImageUrl(String pictureObjJson) {
+        if (pictureObjJson == null || !pictureObjJson.startsWith("{")) {
+            return "";
+        }
+        Map<String, String> pictureFields = extractTopLevelFields(pictureObjJson);
+        for (String variantKey : List.of("smallDeviceUrl", "largeDeviceUrl")) {
+            String variantJson = pictureFields.get(variantKey);
+            if (variantJson != null && variantJson.startsWith("{")) {
+                Map<String, String> variantFields = extractTopLevelFields(variantJson);
+                String url = variantFields.get("imageUrl");
+                if (url != null && !url.isBlank()) {
+                    return url.trim();
+                }
+            }
+        }
+        for (String directKey : List.of("imageUrl", "fullSizeImageUrl")) {
+            String url = pictureFields.get(directKey);
+            if (url != null && !url.isBlank()) {
+                return url.trim();
+            }
+        }
+        return "";
     }
 
     private static double extractPriceValue(String priceObjJson) {
@@ -493,26 +518,5 @@ public class ShwapnoScraper extends AbstractGroceryScraper {
             idx++;
         }
         return idx;
-    }
-
-    @Override
-    protected List<ProductListing> buildSnapshotCatalog() {
-        String url = "https://www.shwapno.com";
-        return List.of(
-                listing("Aarong Miniket Rice", "rice miniket staple", "Tk. 81.00", "1 kg", true, url),
-                listing("Pran Miniket Rice Bulk", "rice miniket staple", "Tk. 385.00", "5 kg", true, url),
-                listing("Rupchanda Soyabean Oil", "soyabean oil cooking", "Tk. 172.00", "1 Litre", true, url),
-                listing("Teer Soyabean Oil Jar", "soyabean oil cooking", "Tk. 815.00", "5 Litres", true, url),
-                listing("Shwapno Deshi Mosur Dal", "mosur dal lentils", "Tk. 138.00", "1 kg", true, url),
-                listing("Farm Brown Eggs", "eggs dim farm", "Tk. 156.00", "1 dozen", true, url),
-                listing("Pran UHT Full Cream Milk", "milk dairy pran", "Tk. 92.00", "1 Ltr", true, url),
-                listing("Deshi Onion (Net Wt)", "onion peyaj vegetable", "Tk. 112.00", "1 kg", true, url),
-                listing("Diamond Potato", "potato alu vegetable", "Tk. 45.00", "1 kg", true, url),
-                listing("Teer Refined Sugar", "sugar chini", "Tk. 135.00", "1 kg", true, url),
-                listing("ACI Pure Salt", "salt lobon aci", "Tk. 42.00", "1 kg", true, url),
-                listing("Teer Atta Family Pack", "atta flour teer", "Tk. 115.00", "2 kg", true, url),
-                listing("Fresh Broiler Chicken Dressed", "chicken meat broiler", "Tk. 285.00", "1 kg", true, url),
-                listing("Ispahani Mirzapore Tea", "tea cha ispahani", "Tk. 112.00", "200 gm", true, url)
-        );
     }
 }

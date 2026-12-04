@@ -1,7 +1,6 @@
 package com.bazaarcompare.scraper;
 
 import com.bazaarcompare.exception.StoreBlockedException;
-import com.bazaarcompare.exception.UnitParseException;
 import com.bazaarcompare.model.ProductListing;
 
 import java.io.IOException;
@@ -12,14 +11,12 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
 /**
- * Template-method base class providing shared HTTP fetching, anti-bot/Cloudflare
- * block detection, and snapshot catalog matching for concrete store scrapers.
+ * Template-method base class providing shared live HTTP fetching and anti-bot/Cloudflare
+ * block detection for concrete store scrapers.
  */
 public abstract class AbstractGroceryScraper implements GroceryScraper {
 
@@ -76,11 +73,7 @@ public abstract class AbstractGroceryScraper implements GroceryScraper {
     }
 
     @Override
-    public List<ProductListing> search(String query, boolean liveMode) throws StoreBlockedException {
-        if (!liveMode) {
-            return getSnapshotListings(query);
-        }
-
+    public List<ProductListing> search(String query) throws StoreBlockedException {
         HttpRequest request = buildLiveRequest(query);
         String searchUrl = request.uri().toString();
 
@@ -120,46 +113,6 @@ public abstract class AbstractGroceryScraper implements GroceryScraper {
                 || lower.contains("hcaptcha");
     }
 
-    @Override
-    public List<ProductListing> getSnapshotListings(String query) {
-        List<ProductListing> all = buildSnapshotCatalog();
-        if (query == null || query.isBlank()) {
-            return all;
-        }
-        String[] tokens = query.toLowerCase(Locale.ROOT).trim().split("\\s+");
-        List<ProductListing> matches = new ArrayList<>();
-        for (ProductListing listing : all) {
-            String haystack = (listing.getProductName() + " " + listing.getCategoryTag()).toLowerCase(Locale.ROOT);
-            boolean allMatch = Arrays.stream(tokens).allMatch(haystack::contains);
-            if (allMatch) {
-                matches.add(listing);
-            }
-        }
-        return matches;
-    }
-
-    protected ProductListing listing(
-            String productName,
-            String categoryTag,
-            String rawPrice,
-            String rawQuantity,
-            boolean inStock,
-            String url) {
-        try {
-            return new ProductListing(
-                    storeName,
-                    productName,
-                    categoryTag,
-                    rawPrice,
-                    rawQuantity,
-                    inStock,
-                    false,
-                    url);
-        } catch (UnitParseException e) {
-            throw new IllegalStateException("Invalid snapshot catalog entry for " + storeName + ": " + productName, e);
-        }
-    }
-
     protected HttpRequest buildLiveRequest(String query) {
         String searchUrl = buildSearchUrl(URLEncoder.encode(query.trim(), StandardCharsets.UTF_8));
         return HttpRequest.newBuilder()
@@ -175,6 +128,4 @@ public abstract class AbstractGroceryScraper implements GroceryScraper {
     protected abstract String buildSearchUrl(String encodedQuery);
 
     protected abstract List<ProductListing> parseLiveResponse(String query, String body, String searchUrl);
-
-    protected abstract List<ProductListing> buildSnapshotCatalog();
 }

@@ -25,6 +25,8 @@ public class AgoraScraper extends AbstractGroceryScraper {
             "<p class=\"allProduct-subtext text-muted\"[^>]*>(.*?)</p>",
             Pattern.DOTALL);
     private static final Pattern DATA_PRICE_PATTERN = Pattern.compile("data-price=\"([^\"]+)\"");
+    private static final Pattern IMG_TAG_PATTERN = Pattern.compile("<img\\b([^>]*)>", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SRC_ATTR_PATTERN = Pattern.compile("(?:^|\\s)src\\s*=\\s*\"([^\"]+)\"", Pattern.CASE_INSENSITIVE);
 
     public AgoraScraper() {
         super("Agora", "agorasuperstores.com • Live Storefront", 60.0, 1800.0);
@@ -50,17 +52,14 @@ public class AgoraScraper extends AbstractGroceryScraper {
     }
 
     @Override
-    public List<ProductListing> search(String query, boolean liveMode) throws StoreBlockedException {
-        if (!liveMode) {
-            return super.search(query, false);
-        }
-        List<ProductListing> primary = super.search(query, true);
+    public List<ProductListing> search(String query) throws StoreBlockedException {
+        List<ProductListing> primary = super.search(query);
         if (!primary.isEmpty()) {
             return primary;
         }
         String simplified = simplifyQueryForAgora(query);
         if (simplified != null && !simplified.equalsIgnoreCase(query.trim())) {
-            List<ProductListing> fallback = super.search(simplified, true);
+            List<ProductListing> fallback = super.search(simplified);
             List<ProductListing> filtered = new ArrayList<>();
             for (ProductListing listing : fallback) {
                 if (LiveHtmlParser.isRelevantGroceryMatch(query, listing.getProductName(), null, null)) {
@@ -72,8 +71,8 @@ public class AgoraScraper extends AbstractGroceryScraper {
                                 listing.getRawPriceText(),
                                 listing.getQuantity().getRawText(),
                                 listing.isInStock(),
-                                true,
-                                listing.getProductUrl()));
+                                listing.getProductUrl(),
+                                listing.getImageUrl()));
                     } catch (UnitParseException ignored) {
                         // Keep only valid listings.
                     }
@@ -104,9 +103,18 @@ public class AgoraScraper extends AbstractGroceryScraper {
     @Override
     protected List<ProductListing> parseLiveResponse(String query, String body, String searchUrl) {
         List<ProductListing> results = new ArrayList<>();
+        if (body == null || body.isBlank()) {
+            return results;
+        }
         Matcher cardMatcher = CARD_PATTERN.matcher(body);
+        int lastCardEnd = 0;
 
         while (cardMatcher.find() && results.size() < 15) {
+            int cardStart = cardMatcher.start();
+            int lookbackStart = Math.max(lastCardEnd, cardStart - 1200);
+            String prefix = body.substring(lookbackStart, cardStart);
+            lastCardEnd = cardMatcher.end();
+
             String cardBody = cardMatcher.group(1);
             String buttonAttrs = cardMatcher.group(2);
 
@@ -132,6 +140,8 @@ public class AgoraScraper extends AbstractGroceryScraper {
                 continue;
             }
 
+            String imageUrl = extractCardImageUrl(prefix);
+
             try {
                 results.add(new ProductListing(
                         getStoreName(),
@@ -140,13 +150,38 @@ public class AgoraScraper extends AbstractGroceryScraper {
                         cleanPrice,
                         unitText,
                         inStock,
-                        true,
-                        searchUrl));
+                        searchUrl,
+                        imageUrl));
             } catch (UnitParseException | IllegalArgumentException ignored) {
                 // Skip unparseable cards.
             }
         }
         return results;
+    }
+
+    private static String extractCardImageUrl(String cardPrefixHtml) {
+        int cardMarker = cardPrefixHtml.lastIndexOf("veg-card");
+        String scope = cardMarker >= 0 ? cardPrefixHtml.substring(cardMarker) : cardPrefixHtml;
+        Matcher imgMatcher = IMG_TAG_PATTERN.matcher(scope);
+        String fallbackUrl = "";
+        while (imgMatcher.find()) {
+            String attrs = imgMatcher.group(1);
+            Matcher srcMatcher = SRC_ATTR_PATTERN.matcher(attrs);
+            if (!srcMatcher.find()) {
+                continue;
+            }
+            String src = unescapeHtml(srcMatcher.group(1).trim());
+            if (src.startsWith("/")) {
+                src = "https://agorasuperstores.com" + src;
+            }
+            if (attrs.contains("allProduct-image")) {
+                return src;
+            }
+            if (!src.contains("default_img")) {
+                fallbackUrl = src;
+            }
+        }
+        return fallbackUrl;
     }
 
     private static String formatCleanPrice(String rawPriceVal) {
@@ -205,25 +240,5 @@ public class AgoraScraper extends AbstractGroceryScraper {
                 .replace("&quot;", "\"")
                 .replace("&lt;", "<")
                 .replace("&gt;", ">");
-    }
-
-    @Override
-    protected List<ProductListing> buildSnapshotCatalog() {
-        String url = "https://agorasuperstores.com";
-        return List.of(
-                listing("Agora Choice Miniket Rice", "rice miniket staple", "Tk 83", "1 kg", true, url),
-                listing("Rupchanda Soyabean Oil", "soyabean oil cooking", "Tk 177", "1 Litre", true, url),
-                listing("Rupchanda Oil 5L", "soyabean oil cooking", "Tk 875", "5 Litre", true, url),
-                listing("Mosur Dal Imported", "mosur dal lentils", "Tk 70", "500 gm", true, url),
-                listing("Farm Eggs Brown", "eggs dim farm", "Tk 158", "12 pcs", true, url),
-                listing("Pran UHT Milk", "milk dairy pran", "Tk 94", "1 Ltr", true, url),
-                listing("Deshi Onion", "onion peyaj vegetable", "Tk 115", "1 kg", true, url),
-                listing("Fresh Potato", "potato alu vegetable", "Tk 42", "1 kg", true, url),
-                listing("Refined White Sugar", "sugar chini", "Tk 139", "1 kg", true, url),
-                listing("ACI Pure Salt", "salt lobon aci", "Tk 42", "1 kg", true, url),
-                listing("Teer Whole Wheat Atta", "atta flour teer", "Tk 120", "2 kg", true, url),
-                listing("Broiler Chicken", "chicken meat broiler", "Tk 299", "± 1 kg", true, url),
-                listing("Ispahani Mirzapore Leaf Tea", "tea cha ispahani", "Tk 208", "400 gm", true, url)
-        );
     }
 }

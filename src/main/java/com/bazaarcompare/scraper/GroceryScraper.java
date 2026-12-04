@@ -31,17 +31,11 @@ public interface GroceryScraper {
     double getFreeDeliveryThreshold();
 
     /**
-     * Searches this store for products matching {@code query}.
+     * Searches this store live for products matching {@code query}.
      *
-     * @param query    product search keyword (e.g. "Miniket Rice", "Soyabean Oil")
-     * @param liveMode when true, attempts a live HTTP fetch and throws {@link StoreBlockedException}
-     *                 if the platform blocks scraping or requires JS/CAPTCHA
+     * @param query product search keyword (e.g. "Miniket Rice", "Soyabean Oil")
      * @return matching product listings
+     * @throws StoreBlockedException if the platform blocks scraping or requires JS/CAPTCHA
      */
-    List<ProductListing> search(String query, boolean liveMode) throws StoreBlockedException;
-
-    /**
-     * Returns curated local snapshot listings for offline/demo mode or blocked-store fallback.
-     */
-    List<ProductListing> getSnapshotListings(String query);
+    List<ProductListing> search(String query) throws StoreBlockedException;
 }

@@ -85,6 +85,10 @@ public class MeenaBazarScraper extends AbstractGroceryScraper {
             String productUrl = (slug != null && itemId != null)
                     ? "https://meenabazaronline.com/product/" + itemId + "/" + slug
                     : "https://meenabazaronline.com";
+            String imageUrl = extractString(obj, "ImageUrl");
+            if (imageUrl == null) {
+                imageUrl = "";
+            }
 
             String unitText = resolveUnitText(displayName, rawUnit);
             if (unitText == null) {
@@ -99,8 +103,8 @@ public class MeenaBazarScraper extends AbstractGroceryScraper {
                         String.format(Locale.ROOT, "৳%.2f", price),
                         unitText,
                         stockQty > 0,
-                        true,
-                        productUrl));
+                        productUrl,
+                        imageUrl));
             } catch (UnitParseException ignored) {
                 // Skip products without recognizable measurement units.
             }
@@ -216,26 +220,5 @@ public class MeenaBazarScraper extends AbstractGroceryScraper {
             }
         }
         return null;
-    }
-
-    @Override
-    protected List<ProductListing> buildSnapshotCatalog() {
-        String url = "https://meenabazaronline.com";
-        return List.of(
-                listing("Meena Miniket Rice", "rice miniket staple", "৳82/-", "1 Kg", true, url),
-                listing("Meena Miniket Rice 5kg", "rice miniket staple", "৳395/-", "5 Kg", true, url),
-                listing("Teer Soyabean Oil", "soyabean oil cooking", "৳176/-", "1 Ltr", true, url),
-                listing("Rupchanda Soyabean Oil", "soyabean oil cooking", "৳865/-", "5 Ltr", true, url),
-                listing("Premium Deshi Mosur Dal", "mosur dal lentils", "৳125/-", "1 kg", true, url),
-                listing("Organic Farm Eggs", "eggs dim farm", "৳160/-", "12 pcs", true, url),
-                listing("Aarong UHT Milk", "milk dairy aarong", "৳96/-", "1 Ltr", false, url),
-                listing("Fresh Deshi Onion", "onion peyaj vegetable", "৳96/-", "1 kg", true, url),
-                listing("Deshi Potato", "potato alu vegetable", "৳46/-", "1 kg", true, url),
-                listing("Deshi Sugar", "sugar chini", "৳140/-", "1 kg", true, url),
-                listing("ACI Salt", "salt lobon aci", "৳41/-", "1 kg", true, url),
-                listing("Teer Atta", "atta flour teer", "৳118/-", "2 kg", true, url),
-                listing("Meena Broiler Chicken", "chicken meat broiler", "৳255/-", "1 kg", true, url),
-                listing("Ispahani Mirzapore Tea", "tea cha ispahani", "৳218/-", "400 gm", true, url)
-        );
     }
 }

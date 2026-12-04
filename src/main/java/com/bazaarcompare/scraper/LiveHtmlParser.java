@@ -16,6 +16,7 @@ final class LiveHtmlParser {
 
     private static final Pattern JSON_LD_NAME = Pattern.compile("\"name\"\\s*:\\s*\"([^\"]{3,120})\"");
     private static final Pattern JSON_LD_PRICE = Pattern.compile("\"price\"\\s*:\\s*\"?(\\d+(?:\\.\\d+)?)\"?");
+    private static final Pattern JSON_LD_IMAGE = Pattern.compile("\"image\"\\s*:\\s*\"(https?://[^\"]+)\"");
 
     private static final List<String> NON_FOOD_CATEGORIES = List.of(
             "general merchandise", "house hold", "household", "kitchen ware", "kitchenware",
@@ -54,6 +55,8 @@ final class LiveHtmlParser {
                 if (!name.toLowerCase(Locale.ROOT).contains(queryLower)) {
                     continue;
                 }
+                Matcher imageMatcher = JSON_LD_IMAGE.matcher(snippet);
+                String imageUrl = imageMatcher.find() ? imageMatcher.group(1).trim() : "";
                 try {
                     results.add(new ProductListing(
                             storeName,
@@ -62,8 +65,8 @@ final class LiveHtmlParser {
                             price,
                             name,
                             !snippet.contains("OutOfStock"),
-                            true,
-                            searchUrl));
+                            searchUrl,
+                            imageUrl));
                 } catch (UnitParseException ignored) {
                     // Skip products whose title has no parseable unit when scraping live JSON-LD.
                 }

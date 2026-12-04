@@ -8,7 +8,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Represents a single grocery product listing scraped or loaded from a Bangladeshi store.
+ * Represents a single grocery product listing scraped live from a Bangladeshi store.
  */
 public class ProductListing {
 
@@ -23,7 +23,21 @@ public class ProductListing {
     private final boolean inStock;
     private final boolean liveScraped;
     private final String productUrl;
+    private final String imageUrl;
     private final LocalDateTime fetchedAt;
+
+    public ProductListing(
+            String storeName,
+            String productName,
+            String categoryTag,
+            String rawPriceText,
+            String rawQuantityText,
+            boolean inStock,
+            String productUrl,
+            String imageUrl) throws UnitParseException {
+        this(storeName, productName, categoryTag, rawPriceText, rawQuantityText,
+                inStock, true, productUrl, imageUrl);
+    }
 
     public ProductListing(
             String storeName,
@@ -34,6 +48,20 @@ public class ProductListing {
             boolean inStock,
             boolean liveScraped,
             String productUrl) throws UnitParseException {
+        this(storeName, productName, categoryTag, rawPriceText, rawQuantityText,
+                inStock, liveScraped, productUrl, "");
+    }
+
+    public ProductListing(
+            String storeName,
+            String productName,
+            String categoryTag,
+            String rawPriceText,
+            String rawQuantityText,
+            boolean inStock,
+            boolean liveScraped,
+            String productUrl,
+            String imageUrl) throws UnitParseException {
         this.storeName = Objects.requireNonNull(storeName, "storeName must not be null");
         this.productName = Objects.requireNonNull(productName, "productName must not be null");
         this.categoryTag = categoryTag == null ? "" : categoryTag;
@@ -42,7 +70,8 @@ public class ProductListing {
         this.quantity = NormalizedQuantity.parse(rawQuantityText);
         this.inStock = inStock;
         this.liveScraped = liveScraped;
-        this.productUrl = productUrl == null ? "" : productUrl;
+        this.productUrl = productUrl == null ? "" : productUrl.trim();
+        this.imageUrl = imageUrl == null ? "" : imageUrl.trim();
         this.fetchedAt = LocalDateTime.now();
     }
 
@@ -115,6 +144,10 @@ public class ProductListing {
 
     public String getProductUrl() {
         return productUrl;
+    }
+
+    public String getImageUrl() {
+        return imageUrl;
     }
 
     public LocalDateTime getFetchedAt() {
