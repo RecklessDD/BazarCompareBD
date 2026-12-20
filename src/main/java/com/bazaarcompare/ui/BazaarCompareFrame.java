@@ -12,1272 +12,1318 @@ import com.formdev.flatlaf.FlatClientProperties;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
-import javax.swing.ButtonGroup;
-import javax.swing.ImageIcon;
 import javax.swing.JButton;
-import javax.swing.JComboBox;
+import javax.swing.JDialog;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
-import javax.swing.JOptionPane;
+import javax.swing.JMenuItem;
 import javax.swing.JPanel;
+import javax.swing.JPopupMenu;
 import javax.swing.JScrollPane;
-import javax.swing.JTable;
-import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.JToggleButton;
-import javax.swing.ListSelectionModel;
+import javax.swing.ScrollPaneConstants;
 import javax.swing.SwingConstants;
-import javax.swing.SwingWorker;
+import javax.swing.SwingUtilities;
 import javax.swing.Timer;
-import javax.swing.table.DefaultTableCellRenderer;
-import javax.swing.table.DefaultTableModel;
-import javax.swing.table.JTableHeader;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
 import java.awt.BorderLayout;
+import java.awt.Color;
 import java.awt.Component;
 import java.awt.Cursor;
+import java.awt.Dialog;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
-import java.awt.GridBagConstraints;
-import java.awt.GridBagLayout;
+import java.awt.Font;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
 import java.awt.GridLayout;
 import java.awt.Insets;
+import java.awt.RenderingHints;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
-import java.util.function.IntPredicate;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Modern dark-slate 2-column dashboard for BazaarCompare BD.
+ * Desktop Swing UI for BazaarCompare BD matching the Android UX 1:1:
+ * Light + Pure AMOLED Black Dark Mode, progressive live store streaming,
+ * List View & Foodpanda-style Grid View, debounced search suggestions,
+ * empty initial basket, and Smart Basket Optimizer dialog.
  */
 public final class BazaarCompareFrame extends JFrame {
 
     private static final long serialVersionUID = 1L;
 
     private static final String[] QUICK_QUERIES = {
-            "Miniket Rice", "Soyabean Oil", "Mosur Dal", "Eggs",
-            "Milk", "Onion", "Potato", "Sugar", "Salt", "Atta", "Chicken", "Tea"
+            "Miniket Rice", "Soyabean Oil", "Mosur Dal", "Eggs", "Onion", "Chicken", "Milk"
+    };
+    private static final String[] GROCERY_CATALOG = {
+            "Miniket Rice", "Chinigura Rice", "Nazirshail Rice", "Basmati Rice", "Kalijira Rice", "Atap Rice",
+            "Soyabean Oil", "Mustard Oil", "Rice Bran Oil", "Sunflower Oil", "Olive Oil",
+            "Mosur Dal", "Deshi Mosur Dal", "Mug Dal", "Chola Dal", "Boot Dal", "Kheshari Dal", "Mashkalai Dal",
+            "Eggs", "Chicken Eggs", "Deshi Eggs", "Duck Eggs", "Quail Eggs",
+            "Onion", "Deshi Onion", "Indian Onion", "Garlic", "Ginger", "Potato", "Tomato", "Green Chili",
+            "Chicken", "Broiler Chicken", "Sonali Chicken", "Deshi Chicken", "Beef", "Rui Fish", "Hilsha Fish",
+            "Milk", "Liquid Milk", "UHT Milk", "Milk Powder", "Condensed Milk", "Flavoured Milk",
+            "Ghee", "Butter", "Yogurt", "Doi",
+            "Atta", "Maida", "Suji", "Sugar", "Salt", "Tea", "Coffee", "Noodles", "Biscuit", "Soap", "Detergent"
     };
     private static final String STORE_ALL = "All";
-    private static final String FILTER_ALL = "All Quantities";
-    private static final String[] QUANTITY_FILTER_PRESETS = {
-            FILTER_ALL, "250 gm", "500 gm", "1 kg", "2 kg", "5 kg",
-            "500 ml", "1 L", "2 L", "5 L", "1 pc", "4 pcs (1 hali)", "12 pcs (1 dozen)"
-    };
+    private static final String INITIAL_QUERY = "Mosur Dal";
+    private static final String STARTUP_NOTICE_MESSAGE =
+            "This is a Java Project developed by \"Jotirmoy Das Dhiman\"\n-for cse 215L";
+    private static final int MAX_TYPING_SUGGESTIONS = 6;
+    private static final int MAX_RECENT_QUERIES = 10;
+    private static final int SUGGESTION_DEBOUNCE_MS = 120;
     private static final DateTimeFormatter CLOCK_FORMAT_12H =
             DateTimeFormatter.ofPattern("hh:mm:ss a", Locale.ENGLISH);
 
     private final transient ComparisonEngine engine;
     private final transient ProductImageLoader imageLoader = new ProductImageLoader();
 
-    // Top bar controls
-    private final JTextField searchField = new JTextField("Miniket Rice", 18);
-    private final JComboBox<String> storeFilterCombo;
-    private final JComboBox<String> qtyFilterCombo = new JComboBox<>(QUANTITY_FILTER_PRESETS);
-    private final JToggleButton snapshotModeToggle = new JToggleButton("Live");
-    private final JLabel searchClockLabel = new JLabel();
-    private final JLabel imageCacheStatusLabel = new JLabel();
-    private final Timer clockTimer;
+    private final transient ExecutorService searchExecutor = createDaemonExecutor("bazaar-search");
+    private final transient ExecutorService filterExecutor = createDaemonExecutor("bazaar-filter");
+    private final transient ExecutorService optimizeExecutor = createDaemonExecutor("bazaar-optimize");
+    private final transient AtomicInteger searchGeneration = new AtomicInteger(0);
+    private final transient AtomicInteger filterGeneration = new AtomicInteger(0);
+    private final transient AtomicInteger optimizeGeneration = new AtomicInteger(0);
 
-    // UI-layer session snapshot replay caches (no backend changes)
-    private final transient Map<String, ComparisonEngine.SearchReport> sessionSearchSnapshots = new LinkedHashMap<>();
-    private final transient Map<String, ComparisonEngine.ComparisonReport> sessionBasketSnapshots = new LinkedHashMap<>();
-    private boolean suppressFilterEvents = false;
+    private transient Future<?> activeSearchFuture;
+    private transient Future<?> activeFilterFuture;
+    private transient Future<?> activeOptimizeFuture;
 
-    // Left column (70%): KPI strip + Search table
-    private final UiComponents.KpiCard lowestRateCard =
-            new UiComponents.KpiCard("Lowest Unit Rate", "—", "Searching live stores...", Theme.EMERALD);
-    private final UiComponents.KpiCard topValueStoreCard =
-            new UiComponents.KpiCard("Top Value Store", "—", "Cheapest in-stock pick", Theme.TEXT_PRIMARY);
-    private final UiComponents.KpiCard basketSavingsCard =
-            new UiComponents.KpiCard("Basket Savings", "৳ 0.00", "Split vs Single-Store", Theme.AMBER);
-
-    private final DefaultTableModel searchTableModel;
-    private final JTable searchTable;
-    private final JLabel searchSummaryLabel = new JLabel("Enter a grocery item or click a chip to compare live unit prices.");
-    private transient ComparisonEngine.SearchReport lastSearchReport;
-    private transient List<ProductListing> allFetchedListings = new ArrayList<>();
-    private transient List<ProductListing> currentSearchListings = new ArrayList<>();
-    private double cheapestInStockUnitPrice = Double.POSITIVE_INFINITY;
-
-    // Right column (30%): Smart Basket Optimizer
+    // Application state
     private final transient List<BasketItem> basketItems = new ArrayList<>();
-    private transient ComparisonEngine.ComparisonReport lastComparisonReport;
-    private final JToggleButton splitStrategyBtn = new JToggleButton("Split Cheapest Stores", true);
-    private final JToggleButton singleStrategyBtn = new JToggleButton("Single Store Checkout", false);
-    private final JTextField basketItemField = new JTextField("", 11);
-    private final JTextField basketQtyField = new JTextField("1 kg", 6);
-    private final DefaultTableModel basketTableModel;
-    private final JTable basketTable;
-    private final JTextArea alertsArea = new JTextArea(4, 24);
-    private final JLabel subtotalValueLabel = new JLabel("৳ 0.00");
-    private final JLabel deliveryValueLabel = new JLabel("৳ 0.00");
-    private final JLabel savingsValueLabel = new JLabel("৳ 0.00");
-    private final JLabel grandTotalValueLabel = new JLabel("৳ 0.00");
+    private final transient List<String> recentQueries = new ArrayList<>();
+    private final Set<String> expandedGroupKeys = new HashSet<>();
+    private final Set<String> expandedTileKeys = new HashSet<>();
+    private final Set<String> expandedBasketKeys = new HashSet<>();
 
-    // Footer status strip
-    private final JPanel statusStrip = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
-    private int searchGeneration = 0;
-    private int optimizeGeneration = 0;
+    private transient ComparisonEngine.SearchReport lastSearchReport;
+    private transient ComparisonEngine.ComparisonReport lastComparisonReport;
+    private volatile transient List<String> lastReportTitles = List.of();
+    private volatile transient ComparisonEngine.SearchReport cachedFilterReport;
+    private String cachedFilterStore = "";
+    private transient List<ProductListing> cachedFilteredListings = List.of();
+    private transient List<ProductGroupingHelper.ProductGroup> cachedListGroups;
+    private transient List<ProductGroupingHelper.ProductShelf> cachedGridShelves;
+
+    private String selectedStoreFilter = STORE_ALL;
+    private boolean isGridView = false;
+    private boolean useSplitStrategy = true;
+    private boolean keepSkeleton = false;
+    private boolean noticeShown = false;
+    private boolean suppressSuggestions = false;
+    private boolean programmaticTextChange = false;
+
+    // Main frame components
+    private final JPanel rootPanel = new JPanel(new BorderLayout());
+    private final JPanel headerContainer = new JPanel();
+    private final JLabel appTitleLabel = new JLabel("BazaarCompare BD");
+    private final LiveDotIndicator liveDot = new LiveDotIndicator();
+    private final JButton themeToggleBtn = new JButton();
+
+    private final JTextField searchField = new JTextField(INITIAL_QUERY);
+    private final JButton searchBtn = new JButton("Search");
+    private final JPopupMenu suggestionsPopup = new JPopupMenu();
+    private final Timer suggestionDebounceTimer;
+
+    private final JPanel storeFilterBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+    private final List<UiComponents.FilterChipButton> storeFilterChips = new ArrayList<>();
+
+    private final JLabel searchStatusLabel = new JLabel("Searching live stores for '" + INITIAL_QUERY + "'...");
+    private final JButton viewToggleBtn = new JButton();
+    private final JPanel resultsViewportPanel = new JPanel();
+    private final JScrollPane resultsScrollPane = new JScrollPane(resultsViewportPanel);
+
+    private final JPanel bottomBasketBar = new JPanel(new BorderLayout(12, 0));
+    private final JLabel bottomBarSummaryLabel = new JLabel("🛒 0 items · ৳0");
+    private final JButton openOptimizerBtn = new JButton("Optimizer");
+
+    // Optimizer dialog references (when open)
+    private JDialog optimizerDialog;
+    private JPanel optimizerRootPanel;
+    private JLabel optimizerTitleLabel;
+    private JButton optimizerMoreBtn;
+    private final JToggleButton splitStrategyBtn = new JToggleButton("Cheapest split", true);
+    private final JToggleButton singleStrategyBtn = new JToggleButton("Single store", false);
+    private JPanel optimizerBodyHost;
+    private JPanel optimizerEmptyPanel;
+    private JPanel optimizerContentPanel;
+    private JPanel optimizerItemsList;
+    private JScrollPane optimizerItemsScroll;
+    private JLabel optimizerWarningsLabel;
+    private UiComponents.RoundedCardPanel optimizerSummaryCard;
+    private JLabel summarySubtotalTitle;
+    private JLabel summarySubtotalValue;
+    private JLabel summaryDeliveryTitle;
+    private JLabel summaryDeliveryValue;
+    private JPanel summarySavingsRow;
+    private JLabel summarySavingsTitle;
+    private JLabel summarySavingsValue;
+    private JPanel summaryDivider;
+    private JLabel summaryGrandTotalTitle;
+    private JLabel summaryGrandTotalValue;
+    private JButton reoptimizeBtn;
 
     public BazaarCompareFrame(ComparisonEngine engine) {
-        super("BazaarCompare BD — Live Grocery Price & Basket Optimizer");
+        super("BazaarCompare BD");
         this.engine = engine;
-
-        List<String> storeOptions = new ArrayList<>();
-        storeOptions.add(STORE_ALL);
-        for (GroceryScraper scraper : engine.getRegisteredScrapers()) {
-            storeOptions.add(scraper.getStoreName());
-        }
-        this.storeFilterCombo = new JComboBox<>(storeOptions.toArray(String[]::new));
-
-        this.searchTableModel = new DefaultTableModel(new String[]{
-                "Image", "Store", "Product", "Pack", "Price", "Unit Rate", "Stock", "Action"
-        }, 0) {
-            private static final long serialVersionUID = 1L;
-
-            @Override
-            public boolean isCellEditable(int row, int column) {
-                return column == 7 && row >= 0 && row < currentSearchListings.size();
-            }
-
-            @Override
-            public Class<?> getColumnClass(int columnIndex) {
-                return columnIndex == 0 ? ImageIcon.class : String.class;
-            }
-        };
-        this.searchTable = new JTable(searchTableModel);
-
-        this.basketTableModel = new DefaultTableModel(new String[]{
-                "Item", "Qty", "Store / Pack", "Cost", ""
-        }, 0) {
-            private static final long serialVersionUID = 1L;
-
-            @Override
-            public boolean isCellEditable(int row, int column) {
-                return column == 4 && row >= 0 && row < basketItems.size();
-            }
-        };
-        this.basketTable = new JTable(basketTableModel);
-
-        updateSearchClockAndCacheStatus();
-        this.clockTimer = new Timer(1000, e -> updateSearchClockAndCacheStatus());
-        this.clockTimer.start();
+        this.suggestionDebounceTimer = new Timer(SUGGESTION_DEBOUNCE_MS, e -> updateSuggestionsPopup());
+        this.suggestionDebounceTimer.setRepeats(false);
+        initializeFrame();
     }
 
     public static String formatClock12h(LocalTime time) {
         return time.format(CLOCK_FORMAT_12H);
     }
 
+    private static ExecutorService createDaemonExecutor(String namePrefix) {
+        AtomicInteger idx = new AtomicInteger(0);
+        return Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, namePrefix + "-" + idx.incrementAndGet());
+            t.setDaemon(true);
+            return t;
+        });
+    }
+
     /**
-     * Initializes UI components, loads the default basket, triggers live searches, and displays the window.
+     * Displays the window, starts the initial search immediately, and shows the non-blocking startup notice.
      */
     public void launch() {
-        initializeFrame();
-        loadMonthlyBazaarPreset();
+        updateBottomBarSummary();
         runSearchAsync();
-        runOptimizeAsync();
         setVisible(true);
+        if (!noticeShown) {
+            noticeShown = true;
+            SwingUtilities.invokeLater(this::showStartupNoticeDialog);
+        }
     }
 
     private void initializeFrame() {
+        setIconImages(Theme.createAppIconImages());
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         addWindowListener(new WindowAdapter() {
             @Override
             public void windowClosing(WindowEvent e) {
-                clockTimer.stop();
+                shutdownResources();
             }
         });
-        setMinimumSize(new Dimension(1200, 760));
-        setSize(1380, 860);
-        setLocationRelativeTo(null);
-        setLayout(new BorderLayout(0, 0));
-        getContentPane().setBackground(Theme.BG_CANVAS);
 
-        add(buildTopBar(), BorderLayout.NORTH);
-        add(buildDashboardBody(), BorderLayout.CENTER);
-        add(buildFooterPanel(), BorderLayout.SOUTH);
+        setMinimumSize(new Dimension(520, 680));
+        setSize(960, 820);
+        setLocationRelativeTo(null);
+
+        rootPanel.setLayout(new BorderLayout());
+        setContentPane(rootPanel);
+
+        buildHeaderAndSearchArea();
+        buildResultsArea();
+        buildBottomBasketBar();
+        applyDynamicTheme();
     }
 
-    private JPanel buildTopBar() {
-        JPanel topBar = new JPanel(new BorderLayout(14, 8));
-        topBar.setBackground(Theme.BG_CANVAS);
-        topBar.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createMatteBorder(0, 0, 1, 0, Theme.BORDER_SUBTLE),
-                BorderFactory.createEmptyBorder(12, 18, 12, 18)));
+    private void buildHeaderAndSearchArea() {
+        headerContainer.setLayout(new BoxLayout(headerContainer, BoxLayout.Y_AXIS));
+        headerContainer.setOpaque(false);
+        headerContainer.setBorder(BorderFactory.createEmptyBorder(14, 16, 8, 16));
 
-        // Left: Brand title
-        JPanel brandBox = new JPanel();
-        brandBox.setOpaque(false);
-        brandBox.setLayout(new BoxLayout(brandBox, BoxLayout.Y_AXIS));
+        // Row 1: Title + tiny live dot + Light/Dark toggle
+        JPanel titleRow = new JPanel(new BorderLayout(8, 0));
+        titleRow.setOpaque(false);
+        titleRow.setAlignmentX(Component.LEFT_ALIGNMENT);
 
-        JLabel title = new JLabel("BazaarCompare BD");
-        title.setForeground(Theme.TEXT_PRIMARY);
-        title.setFont(Theme.FONT_TITLE);
+        JPanel titleLeft = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        titleLeft.setOpaque(false);
+        appTitleLabel.setFont(Theme.FONT_HERO);
+        titleLeft.add(appTitleLabel);
+        titleLeft.add(Box.createHorizontalStrut(8));
+        liveDot.setVisible(false);
+        titleLeft.add(liveDot);
 
-        JLabel subtitle = new JLabel("Live Grocery Price & Basket Optimizer");
-        subtitle.setForeground(Theme.TEXT_MUTED);
-        subtitle.setFont(Theme.FONT_SUBTITLE);
+        themeToggleBtn.setFont(Theme.FONT_SUBTITLE);
+        themeToggleBtn.setFocusPainted(false);
+        themeToggleBtn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        themeToggleBtn.addActionListener(e -> toggleLightDarkTheme());
 
-        brandBox.add(title);
-        brandBox.add(Box.createVerticalStrut(2));
-        brandBox.add(subtitle);
+        titleRow.add(titleLeft, BorderLayout.CENTER);
+        titleRow.add(themeToggleBtn, BorderLayout.EAST);
+        headerContainer.add(titleRow);
+        headerContainer.add(Box.createVerticalStrut(12));
 
-        // Center: Search input, store filter, quantity filter, pill buttons
-        JPanel controlsRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 2));
-        controlsRow.setOpaque(false);
+        // Row 2: Search input + primary Search button
+        JPanel searchRow = new JPanel(new BorderLayout(8, 0));
+        searchRow.setOpaque(false);
+        searchRow.setAlignmentX(Component.LEFT_ALIGNMENT);
+        searchRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 44));
 
         searchField.setFont(Theme.FONT_BODY);
-        searchField.setPreferredSize(new Dimension(210, 34));
-        searchField.putClientProperty(FlatClientProperties.PLACEHOLDER_TEXT, "Search groceries (e.g. Miniket Rice, Eggs)...");
+        searchField.setPreferredSize(new Dimension(240, 42));
+        searchField.putClientProperty(FlatClientProperties.PLACEHOLDER_TEXT,
+                "Search groceries (e.g. Miniket Rice, Oil, Eggs)");
         searchField.addActionListener(e -> runSearchAsync());
 
-        storeFilterCombo.setFont(Theme.FONT_BODY);
-        storeFilterCombo.setPreferredSize(new Dimension(125, 34));
-        storeFilterCombo.setToolTipText("Filter by store");
-        storeFilterCombo.addActionListener(e -> {
-            if (!suppressFilterEvents) {
-                onStoreFilterChanged();
-            }
-        });
+        setupLiveSuggestions();
 
-        qtyFilterCombo.setEditable(true);
-        qtyFilterCombo.setFont(Theme.FONT_BODY);
-        qtyFilterCombo.setPreferredSize(new Dimension(145, 34));
-        qtyFilterCombo.setToolTipText("Filter fetched listings by quantity without re-scraping");
-        qtyFilterCombo.addActionListener(e -> {
-            if (!suppressFilterEvents) {
-                applyLocalFilters(false);
-            }
-        });
-
-        JButton searchBtn = Theme.pillButton("Search", true);
+        searchBtn.setPreferredSize(new Dimension(104, 42));
         searchBtn.addActionListener(e -> runSearchAsync());
 
-        JButton resetBtn = Theme.pillButton("Reset", false);
-        resetBtn.setToolTipText("Reset search query, store, and quantity filters");
-        resetBtn.addActionListener(e -> resetSearchControls());
+        searchRow.add(searchField, BorderLayout.CENTER);
+        searchRow.add(searchBtn, BorderLayout.EAST);
+        headerContainer.add(searchRow);
+        headerContainer.add(Box.createVerticalStrut(10));
 
-        JButton clearCacheBtn = Theme.pillButton("Clear Cache", false);
-        clearCacheBtn.setToolTipText("Delete all cached thumbnails from image_cache/");
-        clearCacheBtn.addActionListener(e -> {
-            int removed = imageLoader.clearCache();
-            updateSearchClockAndCacheStatus();
-            searchSummaryLabel.setText("Cleared " + removed + " cached image(s) from image_cache/.");
-            searchTable.repaint();
+        // Row 3: Store filter chips (visible after first search starts delivering or completes)
+        storeFilterBar.setOpaque(false);
+        storeFilterBar.setAlignmentX(Component.LEFT_ALIGNMENT);
+        storeFilterBar.setVisible(false);
+
+        List<String> stores = new ArrayList<>();
+        stores.add(STORE_ALL);
+        for (GroceryScraper scraper : engine.getRegisteredScrapers()) {
+            stores.add(scraper.getStoreName());
+        }
+        for (String store : stores) {
+            UiComponents.FilterChipButton chip = new UiComponents.FilterChipButton(store);
+            chip.setSelectedChip(STORE_ALL.equals(store));
+            chip.addActionListener(e -> onStoreFilterChipClicked(store));
+            storeFilterChips.add(chip);
+            storeFilterBar.add(chip);
+        }
+        headerContainer.add(storeFilterBar);
+        headerContainer.add(Box.createVerticalStrut(8));
+
+        // Row 4: Clean single-line status + List/Grid view toggle
+        JPanel statusRow = new JPanel(new BorderLayout(8, 0));
+        statusRow.setOpaque(false);
+        statusRow.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        searchStatusLabel.setFont(Theme.FONT_SUBTITLE);
+        viewToggleBtn.setPreferredSize(new Dimension(88, 36));
+        viewToggleBtn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        viewToggleBtn.addActionListener(e -> toggleViewMode());
+        updateViewToggleLabel();
+
+        statusRow.add(searchStatusLabel, BorderLayout.CENTER);
+        statusRow.add(viewToggleBtn, BorderLayout.EAST);
+        headerContainer.add(statusRow);
+
+        rootPanel.add(headerContainer, BorderLayout.NORTH);
+    }
+
+    private void buildResultsArea() {
+        resultsViewportPanel.setLayout(new BoxLayout(resultsViewportPanel, BoxLayout.Y_AXIS));
+        resultsViewportPanel.setOpaque(false);
+        resultsViewportPanel.setBorder(BorderFactory.createEmptyBorder(4, 16, 16, 16));
+
+        resultsScrollPane.setBorder(BorderFactory.createEmptyBorder());
+        resultsScrollPane.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
+        resultsScrollPane.getVerticalScrollBar().setUnitIncrement(16);
+        resultsScrollPane.setOpaque(false);
+        resultsScrollPane.getViewport().setOpaque(true);
+
+        rootPanel.add(resultsScrollPane, BorderLayout.CENTER);
+    }
+
+    private void buildBottomBasketBar() {
+        bottomBasketBar.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(1, 0, 0, 0, Theme.borderSubtle()),
+                BorderFactory.createEmptyBorder(10, 16, 10, 16)));
+
+        bottomBarSummaryLabel.setFont(Theme.FONT_BOLD);
+        bottomBarSummaryLabel.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        bottomBarSummaryLabel.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mouseClicked(MouseEvent e) {
+                showOptimizerDialog();
+            }
         });
 
-        configureModeToggle(snapshotModeToggle);
+        openOptimizerBtn.setPreferredSize(new Dimension(120, 40));
+        openOptimizerBtn.addActionListener(e -> showOptimizerDialog());
 
-        controlsRow.add(searchField);
-        controlsRow.add(storeFilterCombo);
-        controlsRow.add(qtyFilterCombo);
-        controlsRow.add(searchBtn);
-        controlsRow.add(resetBtn);
-        controlsRow.add(clearCacheBtn);
-        controlsRow.add(snapshotModeToggle);
-
-        // Right: Live 12h clock + image_cache count
-        JPanel clockPanel = new JPanel();
-        clockPanel.setOpaque(false);
-        clockPanel.setLayout(new BoxLayout(clockPanel, BoxLayout.Y_AXIS));
-
-        searchClockLabel.setFont(Theme.FONT_BOLD);
-        searchClockLabel.setForeground(Theme.EMERALD);
-        searchClockLabel.setOpaque(true);
-        searchClockLabel.setBackground(Theme.BG_CARD);
-        searchClockLabel.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(Theme.BORDER_SUBTLE, 1),
-                BorderFactory.createEmptyBorder(4, 10, 4, 10)));
-        searchClockLabel.setAlignmentX(Component.RIGHT_ALIGNMENT);
-        searchClockLabel.setToolTipText("Live local 12-hour clock");
-
-        imageCacheStatusLabel.setFont(Theme.FONT_SUBTITLE);
-        imageCacheStatusLabel.setForeground(Theme.TEXT_MUTED);
-        imageCacheStatusLabel.setAlignmentX(Component.RIGHT_ALIGNMENT);
-        imageCacheStatusLabel.setToolTipText("Persistent thumbnail disk cache at "
-                + imageLoader.getCacheDir().toAbsolutePath() + " (kept across restarts)");
-
-        clockPanel.add(searchClockLabel);
-        clockPanel.add(Box.createVerticalStrut(3));
-        clockPanel.add(imageCacheStatusLabel);
-
-        topBar.add(brandBox, BorderLayout.WEST);
-        topBar.add(controlsRow, BorderLayout.CENTER);
-        topBar.add(clockPanel, BorderLayout.EAST);
-        return topBar;
+        bottomBasketBar.add(bottomBarSummaryLabel, BorderLayout.CENTER);
+        bottomBasketBar.add(openOptimizerBtn, BorderLayout.EAST);
+        rootPanel.add(bottomBasketBar, BorderLayout.SOUTH);
     }
 
-    private void configureModeToggle(JToggleButton toggle) {
-        toggle.setFont(Theme.FONT_BADGE);
-        toggle.setFocusPainted(false);
-        toggle.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        toggle.putClientProperty(FlatClientProperties.BUTTON_TYPE, FlatClientProperties.BUTTON_TYPE_ROUND_RECT);
-        updateModeToggleAppearance();
-        toggle.addActionListener(e -> {
-            updateModeToggleAppearance();
-            runSearchAsync();
-            if (!basketItems.isEmpty()) {
-                runOptimizeAsync();
+    private void setupLiveSuggestions() {
+        suggestionsPopup.setFocusable(false);
+
+        searchField.addFocusListener(new FocusAdapter() {
+            @Override
+            public void focusGained(FocusEvent e) {
+                suggestionDebounceTimer.stop();
+                suppressSuggestions = false;
+                updateSuggestionsPopup();
+            }
+
+            @Override
+            public void focusLost(FocusEvent e) {
+                suggestionDebounceTimer.stop();
+                suggestionsPopup.setVisible(false);
+            }
+        });
+
+        searchField.getDocument().addDocumentListener(new DocumentListener() {
+            @Override
+            public void insertUpdate(DocumentEvent e) {
+                onSearchTextEdited();
+            }
+
+            @Override
+            public void removeUpdate(DocumentEvent e) {
+                onSearchTextEdited();
+            }
+
+            @Override
+            public void changedUpdate(DocumentEvent e) {
+                onSearchTextEdited();
             }
         });
     }
 
-    private void updateModeToggleAppearance() {
-        boolean snapshot = snapshotModeToggle.isSelected();
-        if (snapshot) {
-            snapshotModeToggle.setText("Snapshot");
-            snapshotModeToggle.setBackground(Theme.WARN_BG);
-            snapshotModeToggle.setForeground(Theme.AMBER);
-            snapshotModeToggle.putClientProperty(FlatClientProperties.STYLE,
-                    "arc: 999; borderColor: #F59E0B; focusWidth: 0; innerFocusWidth: 0");
-            snapshotModeToggle.setToolTipText("UI Snapshot mode: replaying frozen session results without network calls");
-        } else {
-            snapshotModeToggle.setText("Live");
-            snapshotModeToggle.setBackground(Theme.WINNER_BG);
-            snapshotModeToggle.setForeground(Theme.EMERALD);
-            snapshotModeToggle.putClientProperty(FlatClientProperties.STYLE,
-                    "arc: 999; borderColor: #10B981; focusWidth: 0; innerFocusWidth: 0");
-            snapshotModeToggle.setToolTipText("Live mode: querying Bangladeshi grocery endpoints in real time");
+    private void onSearchTextEdited() {
+        if (!programmaticTextChange) {
+            suppressSuggestions = false;
         }
-        snapshotModeToggle.setBorder(BorderFactory.createEmptyBorder(6, 14, 6, 14));
-    }
-
-    private JPanel buildDashboardBody() {
-        JPanel body = new JPanel(new GridBagLayout());
-        body.setBackground(Theme.BG_CANVAS);
-        body.setBorder(BorderFactory.createEmptyBorder(14, 16, 14, 16));
-
-        GridBagConstraints leftGbc = new GridBagConstraints();
-        leftGbc.gridx = 0;
-        leftGbc.gridy = 0;
-        leftGbc.weightx = 0.70;
-        leftGbc.weighty = 1.0;
-        leftGbc.fill = GridBagConstraints.BOTH;
-        leftGbc.insets = new Insets(0, 0, 0, 12);
-        body.add(buildLeftColumn(), leftGbc);
-
-        GridBagConstraints rightGbc = new GridBagConstraints();
-        rightGbc.gridx = 1;
-        rightGbc.gridy = 0;
-        rightGbc.weightx = 0.30;
-        rightGbc.weighty = 1.0;
-        rightGbc.fill = GridBagConstraints.BOTH;
-        body.add(buildRightColumn(), rightGbc);
-
-        return body;
-    }
-
-    private JPanel buildLeftColumn() {
-        JPanel left = new JPanel(new BorderLayout(0, 12));
-        left.setOpaque(false);
-
-        // Top section: 3-card KPI strip + quick-search chips
-        JPanel topSection = new JPanel(new BorderLayout(0, 10));
-        topSection.setOpaque(false);
-
-        JPanel kpiGrid = new JPanel(new GridLayout(1, 3, 12, 0));
-        kpiGrid.setOpaque(false);
-        kpiGrid.add(lowestRateCard);
-        kpiGrid.add(topValueStoreCard);
-        kpiGrid.add(basketSavingsCard);
-        topSection.add(kpiGrid, BorderLayout.NORTH);
-
-        JPanel chipsPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 4));
-        chipsPanel.setOpaque(false);
-        JLabel quickLabel = new JLabel("Quick Search:");
-        quickLabel.setFont(Theme.FONT_BADGE);
-        quickLabel.setForeground(Theme.TEXT_MUTED);
-        chipsPanel.add(quickLabel);
-        for (String query : QUICK_QUERIES) {
-            JButton chip = UiComponents.chipButton(query);
-            chip.addActionListener(e -> {
-                searchField.setText(query);
-                runSearchAsync();
-            });
-            chipsPanel.add(chip);
-        }
-        topSection.add(chipsPanel, BorderLayout.CENTER);
-        left.add(topSection, BorderLayout.NORTH);
-
-        // Main table inside elevated rounded card
-        configureSearchTable();
-        UiComponents.RoundedCardPanel tableCard = UiComponents.roundedCardPanel(new BorderLayout(0, 10), 14);
-
-        JPanel tableTopBar = new JPanel(new BorderLayout());
-        tableTopBar.setOpaque(false);
-        JLabel tableTitle = new JLabel("Live Unit-Normalized Price Comparison");
-        tableTitle.setFont(Theme.FONT_SECTION);
-        tableTitle.setForeground(Theme.TEXT_PRIMARY);
-        searchSummaryLabel.setFont(Theme.FONT_SUBTITLE);
-        searchSummaryLabel.setForeground(Theme.TEXT_MUTED);
-        tableTopBar.add(tableTitle, BorderLayout.WEST);
-        tableTopBar.add(searchSummaryLabel, BorderLayout.EAST);
-        tableCard.add(tableTopBar, BorderLayout.NORTH);
-
-        JScrollPane scrollPane = new JScrollPane(searchTable);
-        scrollPane.setBorder(BorderFactory.createLineBorder(Theme.BORDER_SUBTLE));
-        scrollPane.getViewport().setBackground(Theme.BG_CARD);
-        tableCard.add(scrollPane, BorderLayout.CENTER);
-
-        left.add(tableCard, BorderLayout.CENTER);
-        return left;
-    }
-
-    private void configureSearchTable() {
-        searchTable.setFont(Theme.FONT_BODY);
-        searchTable.setRowHeight(54);
-        searchTable.setBackground(Theme.BG_CARD);
-        searchTable.setForeground(Theme.TEXT_PRIMARY);
-        searchTable.setSelectionBackground(Theme.BG_SURFACE_ALT);
-        searchTable.setSelectionForeground(Theme.TEXT_PRIMARY);
-        searchTable.setShowVerticalLines(false);
-        searchTable.setShowHorizontalLines(true);
-        searchTable.setGridColor(Theme.BORDER_SUBTLE);
-        searchTable.setIntercellSpacing(new Dimension(0, 1));
-        searchTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
-
-        JTableHeader header = searchTable.getTableHeader();
-        header.setBackground(Theme.BG_CANVAS);
-        header.setForeground(Theme.TEXT_MUTED);
-        header.setFont(Theme.FONT_BOLD);
-        header.setPreferredSize(new Dimension(0, 38));
-        header.setReorderingAllowed(false);
-
-        IntPredicate winnerPredicate = this::isWinnerRow;
-
-        DefaultTableCellRenderer thumbRenderer = new DefaultTableCellRenderer() {
-            private static final long serialVersionUID = 1L;
-
-            @Override
-            public Component getTableCellRendererComponent(
-                    JTable table, Object value, boolean isSelected, boolean hasFocus, int row, int column) {
-                super.getTableCellRendererComponent(table, "", isSelected, hasFocus, row, column);
-                setHorizontalAlignment(SwingConstants.CENTER);
-                ImageIcon icon = imageLoader.getPlaceholderIcon();
-                if (row >= 0 && row < currentSearchListings.size()) {
-                    ProductListing listing = currentSearchListings.get(row);
-                    icon = imageLoader.getThumbnail(listing.getImageUrl(), BazaarCompareFrame.this::onThumbnailLoaded);
-                } else if (value instanceof ImageIcon existing) {
-                    icon = existing;
-                }
-                setIcon(icon);
-                applySearchRowStyle(this, isSelected, row, column);
-                return this;
-            }
-        };
-
-        DefaultTableCellRenderer textRenderer = new DefaultTableCellRenderer() {
-            private static final long serialVersionUID = 1L;
-
-            @Override
-            public Component getTableCellRendererComponent(
-                    JTable table, Object value, boolean isSelected, boolean hasFocus, int row, int column) {
-                super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
-                setIcon(null);
-                setHorizontalAlignment(column == 4 || column == 5 ? SwingConstants.RIGHT : SwingConstants.LEFT);
-                setBorder(BorderFactory.createEmptyBorder(0, 8, 0, 8));
-                applySearchRowStyle(this, isSelected, row, column);
-                return this;
-            }
-        };
-
-        searchTable.getColumnModel().getColumn(0).setCellRenderer(thumbRenderer);
-        searchTable.getColumnModel().getColumn(1).setCellRenderer(new UiComponents.StoreBadgeRenderer(winnerPredicate));
-        searchTable.getColumnModel().getColumn(2).setCellRenderer(textRenderer);
-        searchTable.getColumnModel().getColumn(3).setCellRenderer(textRenderer);
-        searchTable.getColumnModel().getColumn(4).setCellRenderer(textRenderer);
-        searchTable.getColumnModel().getColumn(5).setCellRenderer(textRenderer);
-        searchTable.getColumnModel().getColumn(6).setCellRenderer(new UiComponents.StockBadgeRenderer(winnerPredicate));
-        searchTable.getColumnModel().getColumn(7).setCellRenderer(new UiComponents.ActionButtonRenderer("+ Basket", winnerPredicate));
-        searchTable.getColumnModel().getColumn(7).setCellEditor(
-                new UiComponents.ActionButtonEditor("+ Basket", this::addSearchRowToBasket, winnerPredicate));
-
-        int[] minWidths = {58, 96, 170, 75, 75, 105, 92, 102};
-        int[] prefWidths = {62, 106, 255, 92, 86, 122, 100, 106};
-        for (int i = 0; i < prefWidths.length && i < searchTable.getColumnCount(); i++) {
-            searchTable.getColumnModel().getColumn(i).setMinWidth(minWidths[i]);
-            searchTable.getColumnModel().getColumn(i).setPreferredWidth(prefWidths[i]);
-        }
-        searchTable.getColumnModel().getColumn(0).setMaxWidth(68);
-        searchTable.getColumnModel().getColumn(7).setMaxWidth(116);
-    }
-
-    private boolean isWinnerRow(int row) {
-        if (row < 0 || row >= currentSearchListings.size()) {
-            return false;
-        }
-        ProductListing listing = currentSearchListings.get(row);
-        return listing.isInStock()
-                && Math.abs(listing.getNormalizedUnitPrice() - cheapestInStockUnitPrice) < 1e-6;
-    }
-
-    private void applySearchRowStyle(DefaultTableCellRenderer renderer, boolean isSelected, int row, int column) {
-        if (isSelected) {
-            renderer.setBackground(Theme.BG_SURFACE_ALT);
-            renderer.setForeground(Theme.TEXT_PRIMARY);
-            renderer.setFont(column == 5 ? Theme.FONT_BOLD : Theme.FONT_BODY);
+        suggestionDebounceTimer.stop();
+        if (!searchField.isFocusOwner() || suppressSuggestions) {
+            suggestionsPopup.setVisible(false);
             return;
         }
-        if (row >= 0 && row < currentSearchListings.size()) {
-            ProductListing listing = currentSearchListings.get(row);
-            if (!listing.isInStock()) {
-                renderer.setBackground(Theme.OUT_OF_STOCK_BG);
-                renderer.setForeground(column == 2 ? Theme.TEXT_MUTED : Theme.OUT_OF_STOCK_TEXT);
-                renderer.setFont(Theme.FONT_BODY);
-            } else if (isWinnerRow(row)) {
-                renderer.setBackground(Theme.WINNER_BG);
-                renderer.setForeground(column == 5 ? Theme.EMERALD : Theme.TEXT_PRIMARY);
-                renderer.setFont(column == 5 ? Theme.FONT_BOLD : Theme.FONT_BODY);
-            } else {
-                renderer.setBackground(Theme.BG_CARD);
-                renderer.setForeground(column == 3 ? Theme.TEXT_MUTED : Theme.TEXT_PRIMARY);
-                renderer.setFont(column == 5 ? Theme.FONT_BOLD : Theme.FONT_BODY);
-            }
-        }
-    }
-
-    private JPanel buildRightColumn() {
-        UiComponents.RoundedCardPanel card = UiComponents.roundedCardPanel(new BorderLayout(0, 10), 14);
-
-        // Top: Title + Strategy segmented toggle + quick add + presets
-        JPanel topBox = new JPanel();
-        topBox.setOpaque(false);
-        topBox.setLayout(new BoxLayout(topBox, BoxLayout.Y_AXIS));
-
-        JLabel title = new JLabel("Smart Basket Optimizer");
-        title.setFont(Theme.FONT_SECTION);
-        title.setForeground(Theme.TEXT_PRIMARY);
-        title.setAlignmentX(Component.LEFT_ALIGNMENT);
-        topBox.add(title);
-        topBox.add(Box.createVerticalStrut(8));
-
-        // Strategy segmented toggle
-        ButtonGroup strategyGroup = new ButtonGroup();
-        strategyGroup.add(splitStrategyBtn);
-        strategyGroup.add(singleStrategyBtn);
-        splitStrategyBtn.addActionListener(e -> onStrategyToggleChanged());
-        singleStrategyBtn.addActionListener(e -> onStrategyToggleChanged());
-        updateStrategyToggleStyles();
-
-        JPanel strategyRow = new JPanel(new GridLayout(1, 2, 8, 0));
-        strategyRow.setOpaque(false);
-        strategyRow.setAlignmentX(Component.LEFT_ALIGNMENT);
-        strategyRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 34));
-        strategyRow.add(splitStrategyBtn);
-        strategyRow.add(singleStrategyBtn);
-        topBox.add(strategyRow);
-        topBox.add(Box.createVerticalStrut(10));
-
-        // Quick add-item row
-        JPanel addRow = new JPanel(new BorderLayout(6, 0));
-        addRow.setOpaque(false);
-        addRow.setAlignmentX(Component.LEFT_ALIGNMENT);
-        addRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 32));
-
-        basketItemField.setFont(Theme.FONT_BODY);
-        basketItemField.putClientProperty(FlatClientProperties.PLACEHOLDER_TEXT, "Add item...");
-        basketItemField.addActionListener(e -> addBasketItemFromForm());
-
-        basketQtyField.setFont(Theme.FONT_BODY);
-        basketQtyField.putClientProperty(FlatClientProperties.PLACEHOLDER_TEXT, "Qty");
-        basketQtyField.addActionListener(e -> addBasketItemFromForm());
-
-        JButton addItemBtn = Theme.primaryButton("+ Add");
-        addItemBtn.setBorder(BorderFactory.createEmptyBorder(6, 10, 6, 10));
-        addItemBtn.addActionListener(e -> addBasketItemFromForm());
-
-        JPanel qtyAndBtn = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
-        qtyAndBtn.setOpaque(false);
-        qtyAndBtn.add(basketQtyField);
-        qtyAndBtn.add(addItemBtn);
-        addRow.add(basketItemField, BorderLayout.CENTER);
-        addRow.add(qtyAndBtn, BorderLayout.EAST);
-        topBox.add(addRow);
-        topBox.add(Box.createVerticalStrut(8));
-
-        // Preset buttons
-        JPanel presetsRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
-        presetsRow.setOpaque(false);
-        presetsRow.setAlignmentX(Component.LEFT_ALIGNMENT);
-
-        JButton monthlyBtn = Theme.pillButton("Monthly Bazaar", false);
-        monthlyBtn.setFont(Theme.FONT_BADGE);
-        monthlyBtn.addActionListener(e -> {
-            loadMonthlyBazaarPreset();
-            runOptimizeAsync();
-        });
-        JButton smallBtn = Theme.pillButton("Small Basket", false);
-        smallBtn.setFont(Theme.FONT_BADGE);
-        smallBtn.addActionListener(e -> {
-            loadSmallBasketPreset();
-            runOptimizeAsync();
-        });
-        JButton optimizeBtn = Theme.pillButton("Optimize", true);
-        optimizeBtn.setFont(Theme.FONT_BADGE);
-        optimizeBtn.addActionListener(e -> runOptimizeAsync());
-        JButton clearBtn = Theme.pillButton("Clear", false);
-        clearBtn.setFont(Theme.FONT_BADGE);
-        clearBtn.addActionListener(e -> {
-            basketItems.clear();
-            lastComparisonReport = null;
-            refreshBasketAndSummary();
-        });
-
-        presetsRow.add(monthlyBtn);
-        presetsRow.add(smallBtn);
-        presetsRow.add(optimizeBtn);
-        presetsRow.add(clearBtn);
-        topBox.add(presetsRow);
-
-        card.add(topBox, BorderLayout.NORTH);
-
-        // Center: Scrollable basket & allocation table + compact alerts log
-        configureBasketTable();
-        JScrollPane basketScroll = new JScrollPane(basketTable);
-        basketScroll.setBorder(BorderFactory.createLineBorder(Theme.BORDER_SUBTLE));
-        basketScroll.getViewport().setBackground(Theme.BG_CARD);
-
-        alertsArea.setEditable(false);
-        alertsArea.setLineWrap(true);
-        alertsArea.setWrapStyleWord(true);
-        alertsArea.setFont(Theme.FONT_MONO);
-        alertsArea.setBackground(Theme.BG_CANVAS);
-        alertsArea.setForeground(Theme.AMBER);
-        alertsArea.setBorder(BorderFactory.createEmptyBorder(6, 8, 6, 8));
-        JScrollPane alertsScroll = new JScrollPane(alertsArea);
-        alertsScroll.setBorder(BorderFactory.createTitledBorder(
-                BorderFactory.createLineBorder(Theme.BORDER_SUBTLE),
-                "Availability & Delivery Notes",
-                0, 0, Theme.FONT_BADGE, Theme.TEXT_MUTED));
-        alertsScroll.setPreferredSize(new Dimension(0, 96));
-
-        JPanel centerStack = new JPanel(new BorderLayout(0, 8));
-        centerStack.setOpaque(false);
-        centerStack.add(basketScroll, BorderLayout.CENTER);
-        centerStack.add(alertsScroll, BorderLayout.SOUTH);
-        card.add(centerStack, BorderLayout.CENTER);
-
-        // Bottom: Cost summary card
-        card.add(buildCostSummaryPanel(), BorderLayout.SOUTH);
-        return card;
-    }
-
-    private void configureBasketTable() {
-        basketTable.setFont(Theme.FONT_SUBTITLE);
-        basketTable.setRowHeight(34);
-        basketTable.setBackground(Theme.BG_CARD);
-        basketTable.setForeground(Theme.TEXT_PRIMARY);
-        basketTable.setSelectionBackground(Theme.BG_SURFACE_ALT);
-        basketTable.setSelectionForeground(Theme.TEXT_PRIMARY);
-        basketTable.setShowVerticalLines(false);
-        basketTable.setShowHorizontalLines(true);
-        basketTable.setGridColor(Theme.BORDER_SUBTLE);
-
-        JTableHeader header = basketTable.getTableHeader();
-        header.setBackground(Theme.BG_CANVAS);
-        header.setForeground(Theme.TEXT_MUTED);
-        header.setFont(Theme.FONT_BADGE);
-        header.setPreferredSize(new Dimension(0, 30));
-        header.setReorderingAllowed(false);
-
-        DefaultTableCellRenderer cellRenderer = new DefaultTableCellRenderer() {
-            private static final long serialVersionUID = 1L;
-
-            @Override
-            public Component getTableCellRendererComponent(
-                    JTable table, Object value, boolean isSelected, boolean hasFocus, int row, int column) {
-                super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
-                setBackground(isSelected ? Theme.BG_SURFACE_ALT : Theme.BG_CARD);
-                String text = value == null ? "" : value.toString();
-                if (column == 2 && "Missing".equalsIgnoreCase(text)) {
-                    setForeground(Theme.CORAL_RED);
-                } else if (column == 3) {
-                    setForeground(Theme.EMERALD);
-                    setHorizontalAlignment(SwingConstants.RIGHT);
-                } else {
-                    setForeground(column == 1 ? Theme.TEXT_MUTED : Theme.TEXT_PRIMARY);
-                    setHorizontalAlignment(SwingConstants.LEFT);
-                }
-                setBorder(BorderFactory.createEmptyBorder(0, 6, 0, 6));
-                return this;
-            }
-        };
-
-        for (int i = 0; i < 4; i++) {
-            basketTable.getColumnModel().getColumn(i).setCellRenderer(cellRenderer);
-        }
-        basketTable.getColumnModel().getColumn(4).setCellRenderer(new UiComponents.ActionButtonRenderer("×"));
-        basketTable.getColumnModel().getColumn(4).setCellEditor(
-                new UiComponents.ActionButtonEditor("×", this::removeBasketRow));
-
-        int[] widths = {95, 48, 120, 62, 46};
-        for (int i = 0; i < widths.length; i++) {
-            basketTable.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
-        }
-        basketTable.getColumnModel().getColumn(4).setMinWidth(44);
-        basketTable.getColumnModel().getColumn(4).setMaxWidth(52);
-    }
-
-    private JPanel buildCostSummaryPanel() {
-        UiComponents.RoundedCardPanel summary = UiComponents.roundedCardPanel(new BorderLayout(0, 6), 10, 12);
-        summary.setCardColors(Theme.BG_CANVAS, Theme.BORDER_SUBTLE);
-
-        JPanel rows = new JPanel(new GridLayout(4, 2, 8, 5));
-        rows.setOpaque(false);
-
-        addSummaryRow(rows, "Items Subtotal", subtotalValueLabel, Theme.TEXT_MUTED, Theme.TEXT_PRIMARY, Theme.FONT_BODY);
-        addSummaryRow(rows, "Delivery Fees", deliveryValueLabel, Theme.TEXT_MUTED, Theme.TEXT_PRIMARY, Theme.FONT_BODY);
-        addSummaryRow(rows, "Estimated Savings", savingsValueLabel, Theme.TEXT_MUTED, Theme.EMERALD, Theme.FONT_BOLD);
-        addSummaryRow(rows, "Grand Total", grandTotalValueLabel, Theme.TEXT_PRIMARY, Theme.EMERALD, Theme.FONT_BIG_PRICE);
-
-        summary.add(rows, BorderLayout.CENTER);
-        return summary;
-    }
-
-    private static void addSummaryRow(
-            JPanel parent,
-            String labelText,
-            JLabel valueLabel,
-            java.awt.Color labelColor,
-            java.awt.Color valueColor,
-            java.awt.Font valueFont) {
-        JLabel lbl = new JLabel(labelText);
-        lbl.setFont(Theme.FONT_SUBTITLE);
-        lbl.setForeground(labelColor);
-
-        valueLabel.setFont(valueFont);
-        valueLabel.setForeground(valueColor);
-        valueLabel.setHorizontalAlignment(SwingConstants.RIGHT);
-
-        parent.add(lbl);
-        parent.add(valueLabel);
-    }
-
-    private void onStrategyToggleChanged() {
-        updateStrategyToggleStyles();
-        refreshBasketAndSummary();
-    }
-
-    private void updateStrategyToggleStyles() {
-        styleStrategyButton(splitStrategyBtn, splitStrategyBtn.isSelected());
-        styleStrategyButton(singleStrategyBtn, singleStrategyBtn.isSelected());
-    }
-
-    private static void styleStrategyButton(JToggleButton btn, boolean active) {
-        btn.setFont(Theme.FONT_BADGE);
-        btn.setFocusPainted(false);
-        btn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        btn.putClientProperty(FlatClientProperties.BUTTON_TYPE, FlatClientProperties.BUTTON_TYPE_ROUND_RECT);
-        if (active) {
-            btn.setBackground(Theme.WINNER_BG);
-            btn.setForeground(Theme.EMERALD);
-            btn.putClientProperty(FlatClientProperties.STYLE,
-                    "arc: 10; borderColor: #10B981; focusWidth: 0; innerFocusWidth: 0");
+        String text = searchField.getText() == null ? "" : searchField.getText().trim();
+        if (text.isEmpty()) {
+            updateSuggestionsPopup();
         } else {
-            btn.setBackground(Theme.BG_SURFACE_ALT);
-            btn.setForeground(Theme.TEXT_MUTED);
-            btn.putClientProperty(FlatClientProperties.STYLE,
-                    "arc: 10; borderColor: #334155; focusWidth: 0; innerFocusWidth: 0");
+            suggestionDebounceTimer.restart();
         }
-        btn.setBorder(BorderFactory.createEmptyBorder(6, 8, 6, 8));
     }
 
-    private JPanel buildFooterPanel() {
-        JPanel footer = new JPanel(new BorderLayout());
-        footer.setBackground(Theme.BG_CANVAS);
-        footer.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createMatteBorder(1, 0, 0, 0, Theme.BORDER_SUBTLE),
-                BorderFactory.createEmptyBorder(4, 14, 4, 14)));
-        statusStrip.setOpaque(false);
-        footer.add(statusStrip, BorderLayout.CENTER);
-        return footer;
+    private void updateSuggestionsPopup() {
+        if (!isShowing() || !searchField.isFocusOwner() || suppressSuggestions) {
+            suggestionsPopup.setVisible(false);
+            return;
+        }
+        String raw = searchField.getText() == null ? "" : searchField.getText().trim();
+        boolean isEmpty = raw.isEmpty();
+        List<String> items = isEmpty ? Arrays.asList(QUICK_QUERIES) : buildLiveSuggestions(raw);
+        if (items.isEmpty()) {
+            suggestionsPopup.setVisible(false);
+            return;
+        }
+
+        suggestionsPopup.removeAll();
+        suggestionsPopup.setBackground(Theme.bgElevated());
+        suggestionsPopup.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(Theme.borderSubtle(), 1),
+                BorderFactory.createEmptyBorder(4, 0, 4, 0)));
+
+        JLabel header = new JLabel(isEmpty ? "Popular searches" : "Suggestions");
+        header.setFont(Theme.FONT_BADGE);
+        header.setForeground(Theme.textMuted());
+        header.setBorder(BorderFactory.createEmptyBorder(4, 12, 4, 12));
+        suggestionsPopup.add(header);
+
+        for (String item : items) {
+            JMenuItem menuItem = new JMenuItem(item);
+            menuItem.setFont(Theme.FONT_BODY);
+            menuItem.setForeground(Theme.textPrimary());
+            menuItem.setBackground(Theme.bgElevated());
+            menuItem.setBorder(BorderFactory.createEmptyBorder(6, 12, 6, 12));
+            menuItem.addActionListener(e -> onSuggestionSelected(item));
+            suggestionsPopup.add(menuItem);
+        }
+
+        int width = Math.max(240, searchField.getWidth());
+        suggestionsPopup.setPopupSize(width, suggestionsPopup.getPreferredSize().height);
+        suggestionsPopup.show(searchField, 0, searchField.getHeight() + 4);
     }
 
-    private void resetSearchControls() {
-        suppressFilterEvents = true;
-        searchField.setText("Miniket Rice");
-        storeFilterCombo.setSelectedItem(STORE_ALL);
-        qtyFilterCombo.setSelectedItem(FILTER_ALL);
-        suppressFilterEvents = false;
+    private void onSuggestionSelected(String suggestion) {
+        suggestionDebounceTimer.stop();
+        programmaticTextChange = true;
+        suppressSuggestions = true;
+        searchField.setText(suggestion);
+        searchField.setCaretPosition(suggestion.length());
+        programmaticTextChange = false;
+        suggestionsPopup.setVisible(false);
         runSearchAsync();
     }
 
-    private void onStoreFilterChanged() {
-        String selectedStore = getSelectedStoreName();
-        if (!snapshotModeToggle.isSelected()
-                && lastSearchReport != null
-                && STORE_ALL.equals(selectedStore)
-                && lastSearchReport.getStoreStatuses().size() < engine.getRegisteredScrapers().size()) {
-            runSearchAsync();
+    private List<String> buildLiveSuggestions(String rawQuery) {
+        String qLower = rawQuery.trim().toLowerCase(Locale.ROOT);
+        if (qLower.isEmpty()) {
+            return Arrays.asList(QUICK_QUERIES);
+        }
+
+        List<String> prefixMatches = new ArrayList<>();
+        List<String> wordMatches = new ArrayList<>();
+        List<String> substringMatches = new ArrayList<>();
+        Set<String> seenLower = new LinkedHashSet<>();
+
+        for (int i = recentQueries.size() - 1; i >= 0; i--) {
+            classifySuggestion(recentQueries.get(i), qLower, seenLower,
+                    prefixMatches, wordMatches, substringMatches);
+        }
+        for (String item : GROCERY_CATALOG) {
+            classifySuggestion(item, qLower, seenLower,
+                    prefixMatches, wordMatches, substringMatches);
+        }
+        for (String title : lastReportTitles) {
+            classifySuggestion(title, qLower, seenLower,
+                    prefixMatches, wordMatches, substringMatches);
+        }
+
+        List<String> combined = new ArrayList<>(MAX_TYPING_SUGGESTIONS);
+        appendUpTo(combined, prefixMatches, MAX_TYPING_SUGGESTIONS);
+        appendUpTo(combined, wordMatches, MAX_TYPING_SUGGESTIONS);
+        appendUpTo(combined, substringMatches, MAX_TYPING_SUGGESTIONS);
+        return combined;
+    }
+
+    private static void classifySuggestion(
+            String candidate,
+            String qLower,
+            Set<String> seenLower,
+            List<String> prefixMatches,
+            List<String> wordMatches,
+            List<String> substringMatches) {
+        if (candidate == null || candidate.isBlank()) {
             return;
         }
-        if (!snapshotModeToggle.isSelected()
-                && lastSearchReport != null
-                && !STORE_ALL.equals(selectedStore)
-                && !lastSearchReport.getStoreStatuses().containsKey(selectedStore)) {
-            runSearchAsync();
+        String trimmed = candidate.trim();
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (!seenLower.add(lower)) {
             return;
         }
-        applyLocalFilters(false);
-    }
-
-    private Set<String> getEnabledStoreSetForSearch() {
-        String selected = getSelectedStoreName();
-        if (STORE_ALL.equals(selected)) {
-            return Set.of();
+        if (lower.startsWith(qLower)) {
+            prefixMatches.add(trimmed);
+        } else if (lower.contains(" " + qLower)) {
+            wordMatches.add(trimmed);
+        } else if (lower.contains(qLower)) {
+            substringMatches.add(trimmed);
         }
-        return Set.of(selected);
     }
 
-    private String getSelectedStoreName() {
-        Object sel = storeFilterCombo.getSelectedItem();
-        return sel == null ? STORE_ALL : sel.toString().trim();
-    }
-
-    private void runSearchAsync() {
-        String query = searchField.getText().trim();
-        if (query.isEmpty()) {
-            return;
+    private static void appendUpTo(List<String> dest, List<String> src, int limit) {
+        for (int i = 0; i < src.size() && dest.size() < limit; i++) {
+            dest.add(src.get(i));
         }
-        final String key = query.toLowerCase(Locale.ROOT);
-        if (snapshotModeToggle.isSelected()) {
-            ComparisonEngine.SearchReport cached = sessionSearchSnapshots.get(key);
-            if (cached != null) {
-                applySearchReport(cached);
-            } else {
-                searchSummaryLabel.setText("No session snapshot for '" + query + "' — switch to Live to fetch.");
-            }
-            return;
+    }
+
+    private void onStoreFilterChipClicked(String store) {
+        selectedStoreFilter = store;
+        for (UiComponents.FilterChipButton chip : storeFilterChips) {
+            chip.setSelectedChip(chip.getText().equalsIgnoreCase(store));
         }
-
-        Set<String> enabled = getEnabledStoreSetForSearch();
-        final int gen = ++searchGeneration;
-        searchSummaryLabel.setText("Searching live stores for '" + query + "'...");
-
-        new SwingWorker<ComparisonEngine.SearchReport, Void>() {
-            @Override
-            protected ComparisonEngine.SearchReport doInBackground() {
-                return engine.searchAcrossStores(query, enabled);
-            }
-
-            @Override
-            protected void done() {
-                if (gen != searchGeneration) {
-                    return;
-                }
-                try {
-                    ComparisonEngine.SearchReport report = get();
-                    if (enabled.isEmpty() || !sessionSearchSnapshots.containsKey(key)) {
-                        sessionSearchSnapshots.put(key, report);
-                    }
-                    applySearchReport(report);
-                } catch (Exception ex) {
-                    searchSummaryLabel.setText("Search failed: " + ex.getMessage());
-                }
-            }
-        }.execute();
+        applyStoreFilter();
     }
 
-    private void applySearchReport(ComparisonEngine.SearchReport report) {
-        this.lastSearchReport = report;
-        this.allFetchedListings = new ArrayList<>(report.getListings());
-        applyLocalFilters(false);
-        updateStatusStrip(report.getStoreStatuses());
-    }
-
-    private void applyLocalFilters(boolean showErrorDialog) {
+    private void toggleViewMode() {
+        isGridView = !isGridView;
+        updateViewToggleLabel();
         if (lastSearchReport == null) {
+            keepSkeleton = true;
+            renderCurrentResultsArea();
             return;
         }
-        Object rawObj = qtyFilterCombo.isEditable()
-                ? qtyFilterCombo.getEditor().getItem()
-                : qtyFilterCombo.getSelectedItem();
-        String rawFilter = rawObj == null ? "" : rawObj.toString().trim();
-
-        NormalizedQuantity targetQty = null;
-        if (!rawFilter.isEmpty() && !FILTER_ALL.equalsIgnoreCase(rawFilter)) {
-            try {
-                targetQty = NormalizedQuantity.parse(rawFilter);
-            } catch (UnitParseException ex) {
-                searchSummaryLabel.setText("Invalid quantity '" + rawFilter + "': " + ex.getMessage());
-                if (showErrorDialog) {
-                    JOptionPane.showMessageDialog(this, ex.getMessage(), "UnitParseException", JOptionPane.ERROR_MESSAGE);
-                }
+        if (cachedFilterReport == lastSearchReport
+                && cachedFilterStore.equalsIgnoreCase(selectedStoreFilter)) {
+            if (isGridView && cachedGridShelves != null) {
+                keepSkeleton = cachedFilteredListings.isEmpty() && !lastSearchReport.isComplete();
+                renderCurrentResultsArea();
+                return;
+            }
+            if (!isGridView && cachedListGroups != null) {
+                keepSkeleton = cachedFilteredListings.isEmpty() && !lastSearchReport.isComplete();
+                renderCurrentResultsArea();
                 return;
             }
         }
+        applyStoreFilter();
+    }
 
-        String storeFilter = getSelectedStoreName();
-        boolean filterByStore = !STORE_ALL.equals(storeFilter);
+    private void updateViewToggleLabel() {
+        viewToggleBtn.setText(isGridView ? "☰ List" : "⊞ Grid");
+        viewToggleBtn.setToolTipText(isGridView ? "Switch to list view" : "Switch to grid view");
+    }
 
-        List<ProductListing> filtered = new ArrayList<>();
-        for (ProductListing listing : allFetchedListings) {
-            if (filterByStore && !listing.getStoreName().equalsIgnoreCase(storeFilter)) {
-                continue;
+    private void toggleLightDarkTheme() {
+        Theme.applyTheme(!Theme.isDarkMode());
+        SwingUtilities.updateComponentTreeUI(this);
+        if (optimizerDialog != null && optimizerDialog.isShowing()) {
+            SwingUtilities.updateComponentTreeUI(optimizerDialog);
+        }
+        applyDynamicTheme();
+    }
+
+    private void applyDynamicTheme() {
+        rootPanel.setBackground(Theme.bgCanvas());
+        resultsScrollPane.getViewport().setBackground(Theme.bgCanvas());
+        appTitleLabel.setForeground(Theme.textPrimary());
+        liveDot.repaint();
+
+        themeToggleBtn.setText(Theme.isDarkMode() ? "☀ Light" : "🌙 Dark");
+        Theme.styleSecondaryButton(themeToggleBtn);
+        themeToggleBtn.setMargin(new Insets(6, 12, 6, 12));
+
+        searchField.setBackground(Theme.bgElevated());
+        searchField.setForeground(Theme.textPrimary());
+        searchField.setCaretColor(Theme.textPrimary());
+        Theme.stylePrimaryButton(searchBtn);
+        searchBtn.setMargin(new Insets(8, 16, 8, 16));
+
+        for (UiComponents.FilterChipButton chip : storeFilterChips) {
+            chip.refreshTheme();
+        }
+
+        searchStatusLabel.setForeground(Theme.textMuted());
+        Theme.styleSecondaryButton(viewToggleBtn);
+        viewToggleBtn.setMargin(new Insets(6, 12, 6, 12));
+
+        bottomBasketBar.setBackground(Theme.bgElevated());
+        bottomBasketBar.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(1, 0, 0, 0, Theme.borderSubtle()),
+                BorderFactory.createEmptyBorder(10, 16, 10, 16)));
+        bottomBarSummaryLabel.setForeground(Theme.textPrimary());
+        Theme.stylePrimaryButton(openOptimizerBtn);
+        openOptimizerBtn.setMargin(new Insets(8, 16, 8, 16));
+
+        renderCurrentResultsArea();
+        if (optimizerDialog != null && optimizerDialog.isShowing()) {
+            applyOptimizerDialogTheme();
+            refreshOptimizerDialogIfOpen();
+        }
+        repaint();
+    }
+
+    private void runSearchAsync() {
+        String query = searchField.getText() == null ? "" : searchField.getText().trim();
+        if (query.isEmpty()) {
+            return;
+        }
+        recordRecentQuery(query);
+        suggestionDebounceTimer.stop();
+        suppressSuggestions = true;
+        suggestionsPopup.setVisible(false);
+        rootPanel.requestFocusInWindow();
+
+        final int gen = searchGeneration.incrementAndGet();
+        filterGeneration.incrementAndGet();
+        if (activeSearchFuture != null) {
+            activeSearchFuture.cancel(true);
+        }
+        if (activeFilterFuture != null) {
+            activeFilterFuture.cancel(true);
+        }
+
+        liveDot.setVisible(false);
+        cachedFilterReport = null;
+        cachedListGroups = null;
+        cachedGridShelves = null;
+        keepSkeleton = true;
+        searchStatusLabel.setText("Searching live stores for '" + query + "'...");
+        renderCurrentResultsArea();
+
+        activeSearchFuture = searchExecutor.submit(() ->
+                engine.searchAcrossStoresProgressive(query, Collections.emptySet(), report -> {
+                    if (gen != searchGeneration.get() || Thread.currentThread().isInterrupted()) {
+                        return;
+                    }
+                    String storeFilter = selectedStoreFilter;
+                    boolean gridMode = isGridView;
+                    List<ProductListing> filtered = filterListings(report.getListings(), storeFilter);
+                    boolean showSkel = filtered.isEmpty() && !report.isComplete();
+                    List<String> extractedTitles = report.isComplete()
+                            ? extractSuggestionTitles(report.getListings())
+                            : null;
+
+                    if (gridMode) {
+                        List<ProductGroupingHelper.ProductShelf> shelves = showSkel
+                                ? List.of()
+                                : ProductGroupingHelper.groupIntoShelves(filtered, report.getQuery());
+                        SwingUtilities.invokeLater(() -> {
+                            if (!isDisplayable() || gen != searchGeneration.get()) {
+                                return;
+                            }
+                            lastSearchReport = report;
+                            if (extractedTitles != null) {
+                                lastReportTitles = extractedTitles;
+                            }
+                            if (!storeFilter.equalsIgnoreCase(selectedStoreFilter) || gridMode != isGridView) {
+                                applyStoreFilter();
+                            } else {
+                                filterGeneration.incrementAndGet();
+                                cacheProjection(report, storeFilter, filtered, null, shelves);
+                                keepSkeleton = showSkel;
+                                updateSearchChrome(report, storeFilter, filtered, showSkel);
+                                renderCurrentResultsArea();
+                            }
+                        });
+                    } else {
+                        List<ProductGroupingHelper.ProductGroup> groups = showSkel
+                                ? List.of()
+                                : ProductGroupingHelper.groupListings(filtered);
+                        SwingUtilities.invokeLater(() -> {
+                            if (!isDisplayable() || gen != searchGeneration.get()) {
+                                return;
+                            }
+                            lastSearchReport = report;
+                            if (extractedTitles != null) {
+                                lastReportTitles = extractedTitles;
+                            }
+                            if (!storeFilter.equalsIgnoreCase(selectedStoreFilter) || gridMode != isGridView) {
+                                applyStoreFilter();
+                            } else {
+                                filterGeneration.incrementAndGet();
+                                cacheProjection(report, storeFilter, filtered, groups, null);
+                                keepSkeleton = showSkel;
+                                updateSearchChrome(report, storeFilter, filtered, showSkel);
+                                renderCurrentResultsArea();
+                            }
+                        });
+                    }
+                }));
+    }
+
+    private void applyStoreFilter() {
+        if (lastSearchReport == null) {
+            return;
+        }
+        final ComparisonEngine.SearchReport report = lastSearchReport;
+        final String storeFilter = selectedStoreFilter;
+        final boolean gridMode = isGridView;
+        final int filterGen = filterGeneration.incrementAndGet();
+        if (activeFilterFuture != null) {
+            activeFilterFuture.cancel(true);
+        }
+        final List<ProductListing> prefiltered = (cachedFilterReport == report
+                && cachedFilterStore.equalsIgnoreCase(storeFilter))
+                ? cachedFilteredListings
+                : null;
+
+        activeFilterFuture = filterExecutor.submit(() -> {
+            if (filterGen != filterGeneration.get() || Thread.currentThread().isInterrupted()) {
+                return;
             }
-            if (targetQty != null) {
-                if (!listing.getQuantity().isCompatibleWith(targetQty)
-                        || Math.abs(listing.getQuantity().getBaseAmount() - targetQty.getBaseAmount()) >= 1e-6) {
-                    continue;
+            List<ProductListing> filtered = prefiltered != null
+                    ? prefiltered
+                    : filterListings(report.getListings(), storeFilter);
+            boolean showSkel = filtered.isEmpty() && !report.isComplete();
+            if (gridMode) {
+                List<ProductGroupingHelper.ProductShelf> shelves = showSkel
+                        ? List.of()
+                        : ProductGroupingHelper.groupIntoShelves(filtered, report.getQuery());
+                SwingUtilities.invokeLater(() -> {
+                    if (!isDisplayable() || filterGen != filterGeneration.get()) {
+                        return;
+                    }
+                    if (!storeFilter.equalsIgnoreCase(selectedStoreFilter) || gridMode != isGridView) {
+                        applyStoreFilter();
+                        return;
+                    }
+                    cacheProjection(report, storeFilter, filtered, null, shelves);
+                    keepSkeleton = showSkel;
+                    updateSearchChrome(report, storeFilter, filtered, showSkel);
+                    renderCurrentResultsArea();
+                });
+            } else {
+                List<ProductGroupingHelper.ProductGroup> groups = showSkel
+                        ? List.of()
+                        : ProductGroupingHelper.groupListings(filtered);
+                SwingUtilities.invokeLater(() -> {
+                    if (!isDisplayable() || filterGen != filterGeneration.get()) {
+                        return;
+                    }
+                    if (!storeFilter.equalsIgnoreCase(selectedStoreFilter) || gridMode != isGridView) {
+                        applyStoreFilter();
+                        return;
+                    }
+                    cacheProjection(report, storeFilter, filtered, groups, null);
+                    keepSkeleton = showSkel;
+                    updateSearchChrome(report, storeFilter, filtered, showSkel);
+                    renderCurrentResultsArea();
+                });
+            }
+        });
+    }
+
+    private void cacheProjection(
+            ComparisonEngine.SearchReport report,
+            String storeFilter,
+            List<ProductListing> filtered,
+            List<ProductGroupingHelper.ProductGroup> listGroups,
+            List<ProductGroupingHelper.ProductShelf> gridShelves) {
+        if (cachedFilterReport != report || !cachedFilterStore.equalsIgnoreCase(storeFilter)) {
+            cachedFilterReport = report;
+            cachedFilterStore = storeFilter;
+            cachedFilteredListings = filtered;
+            cachedListGroups = listGroups;
+            cachedGridShelves = gridShelves;
+        } else {
+            cachedFilteredListings = filtered;
+            if (listGroups != null) {
+                cachedListGroups = listGroups;
+            }
+            if (gridShelves != null) {
+                cachedGridShelves = gridShelves;
+            }
+        }
+    }
+
+    private static List<ProductListing> filterListings(List<ProductListing> all, String storeFilter) {
+        if (all == null || all.isEmpty()) {
+            return List.of();
+        }
+        if (STORE_ALL.equalsIgnoreCase(storeFilter)) {
+            return all;
+        }
+        List<ProductListing> filtered = new ArrayList<>();
+        for (ProductListing l : all) {
+            if (l.getStoreName().equalsIgnoreCase(storeFilter)) {
+                filtered.add(l);
+            }
+        }
+        return filtered;
+    }
+
+    private void recordRecentQuery(String query) {
+        recentQueries.removeIf(existing -> existing.equalsIgnoreCase(query));
+        recentQueries.add(query);
+        while (recentQueries.size() > MAX_RECENT_QUERIES) {
+            recentQueries.remove(0);
+        }
+    }
+
+    private static List<String> extractSuggestionTitles(List<ProductListing> listings) {
+        if (listings == null || listings.isEmpty()) {
+            return List.of();
+        }
+        Set<String> seenLower = new LinkedHashSet<>();
+        List<String> titles = new ArrayList<>(20);
+        for (ProductListing listing : listings) {
+            String clean = ProductGroupingHelper.cleanProductTitle(listing.getProductName());
+            if (!clean.isEmpty() && seenLower.add(clean.toLowerCase(Locale.ROOT))) {
+                titles.add(clean);
+                if (titles.size() >= 20) {
+                    break;
                 }
             }
-            filtered.add(listing);
         }
-        currentSearchListings = filtered;
-
-        cheapestInStockUnitPrice = currentSearchListings.stream()
-                .filter(ProductListing::isInStock)
-                .mapToDouble(ProductListing::getNormalizedUnitPrice)
-                .min()
-                .orElse(Double.POSITIVE_INFINITY);
-
-        searchTableModel.setRowCount(0);
-        for (ProductListing l : currentSearchListings) {
-            ImageIcon thumb = imageLoader.getThumbnail(l.getImageUrl(), this::onThumbnailLoaded);
-            String unitPriceText = String.format("৳%.2f / %s",
-                    l.getNormalizedUnitPrice(), l.getQuantity().getUnitType().getStandardPriceUnitLabel());
-            if (l.isInStock() && Math.abs(l.getNormalizedUnitPrice() - cheapestInStockUnitPrice) < 1e-6) {
-                unitPriceText = "★ " + unitPriceText;
-            }
-            searchTableModel.addRow(new Object[]{
-                    thumb,
-                    l.getStoreName(),
-                    l.getProductName(),
-                    l.getQuantity().formatStandard(),
-                    String.format("৳%.2f", l.getPriceBdt()),
-                    unitPriceText,
-                    l.isInStock() ? "In Stock" : "Out of Stock",
-                    "+ Basket"
-            });
-        }
-
-        updateSearchClockAndCacheStatus();
-        updateSearchSummaryAndKpis(targetQty);
+        return titles;
     }
 
-    private void updateSearchSummaryAndKpis(NormalizedQuantity activeFilter) {
-        String statusSummary = summarizeStatusCounts(lastSearchReport.getStoreStatuses());
-        ProductListing best = currentSearchListings.stream()
-                .filter(ProductListing::isInStock)
-                .findFirst()
-                .orElse(null);
+    private void updateSearchChrome(
+            ComparisonEngine.SearchReport report,
+            String storeFilter,
+            List<ProductListing> filtered,
+            boolean showSkel) {
+        if (report.isComplete() || !filtered.isEmpty()) {
+            storeFilterBar.setVisible(true);
+        }
 
-        if (best != null) {
-            lowestRateCard.update(
-                    String.format("৳%.2f/%s",
-                            best.getNormalizedUnitPrice(),
-                            best.getQuantity().getUnitType().getStandardPriceUnitLabel()),
-                    Theme.EMERALD,
-                    best.getProductName());
-            topValueStoreCard.update(
-                    best.getStoreName(),
-                    Theme.storePillBg(best.getStoreName()),
-                    String.format("Pack: %s @ ৳%.2f", best.getQuantity().formatStandard(), best.getPriceBdt()));
+        long liveStores = 0;
+        for (ComparisonEngine.StoreScrapeStatus status : report.getStoreStatuses().values()) {
+            if (status.getState() == ComparisonEngine.StoreStatusState.LIVE) {
+                liveStores++;
+            }
+        }
+        liveDot.setVisible(liveStores > 0);
+
+        if (showSkel) {
+            searchStatusLabel.setText(String.format(
+                    Locale.ROOT,
+                    "Searching live stores (%d/%d)...",
+                    report.getCompletedStores(),
+                    report.getTotalStores()));
+            return;
+        }
+
+        if (filtered.isEmpty()) {
+            searchStatusLabel.setText(STORE_ALL.equalsIgnoreCase(storeFilter)
+                    ? "0 results"
+                    : String.format(Locale.ROOT, "0 results in %s", storeFilter));
+            return;
+        }
+
+        ProductListing best = null;
+        for (ProductListing l : filtered) {
+            if (l.isInStock()) {
+                best = l;
+                break;
+            }
+        }
+
+        String progressSuffix = report.isComplete()
+                ? ""
+                : String.format(Locale.ROOT, " (%d/%d stores)",
+                report.getCompletedStores(), report.getTotalStores());
+
+        if (best == null) {
+            searchStatusLabel.setText(STORE_ALL.equalsIgnoreCase(storeFilter)
+                    ? String.format(Locale.ROOT, "%d result%s%s · Out of stock",
+                    filtered.size(), filtered.size() == 1 ? "" : "s", progressSuffix)
+                    : String.format(Locale.ROOT, "%d result%s in %s%s · Out of stock",
+                    filtered.size(), filtered.size() == 1 ? "" : "s", storeFilter, progressSuffix));
+        } else if (STORE_ALL.equalsIgnoreCase(storeFilter)) {
+            searchStatusLabel.setText(String.format(
+                    Locale.ROOT,
+                    "%d result%s%s · Best %s at %s",
+                    filtered.size(),
+                    filtered.size() == 1 ? "" : "s",
+                    progressSuffix,
+                    ProductGroupingHelper.formatUnitPrice(best),
+                    best.getStoreName()));
         } else {
-            lowestRateCard.update("—", Theme.TEXT_MUTED, "No in-stock listing");
-            topValueStoreCard.update("—", Theme.TEXT_MUTED, "Adjust filters or query");
+            searchStatusLabel.setText(String.format(
+                    Locale.ROOT,
+                    "%d result%s in %s%s · Best %s",
+                    filtered.size(),
+                    filtered.size() == 1 ? "" : "s",
+                    storeFilter,
+                    progressSuffix,
+                    ProductGroupingHelper.formatUnitPrice(best)));
         }
+    }
 
-        if (allFetchedListings.isEmpty()) {
-            long blockedCount = lastSearchReport.getStoreStatuses().values().stream()
-                    .filter(s -> s.getState() == ComparisonEngine.StoreStatusState.BLOCKED)
-                    .count();
-            long notFoundCount = lastSearchReport.getStoreStatuses().values().stream()
-                    .filter(s -> s.getState() == ComparisonEngine.StoreStatusState.NOT_FOUND)
-                    .count();
-            if (blockedCount > 0) {
-                searchSummaryLabel.setText(String.format(
-                        "No listings for '%s' (%d blocked)", lastSearchReport.getQuery(), blockedCount));
-            } else if (notFoundCount > 0) {
-                searchSummaryLabel.setText(String.format(
-                        "No matching products for '%s' (%d stores checked)", lastSearchReport.getQuery(), notFoundCount));
+    private void renderCurrentResultsArea() {
+        resultsViewportPanel.removeAll();
+
+        if (keepSkeleton || lastSearchReport == null) {
+            renderSkeletonCards();
+        } else if (isGridView) {
+            List<ProductGroupingHelper.ProductShelf> shelves =
+                    cachedGridShelves != null ? cachedGridShelves : List.of();
+            if (shelves.isEmpty()) {
+                renderSearchEmptyState();
             } else {
-                searchSummaryLabel.setText("No listings found for '" + lastSearchReport.getQuery() + "'.");
+                for (ProductGroupingHelper.ProductShelf shelf : shelves) {
+                    resultsViewportPanel.add(buildGridShelfComponent(shelf));
+                    resultsViewportPanel.add(Box.createVerticalStrut(14));
+                }
             }
-            return;
-        }
-
-        if (currentSearchListings.isEmpty()) {
-            searchSummaryLabel.setText(String.format(
-                    "0 of %d listings match filter%s — click Reset or Clear.",
-                    allFetchedListings.size(),
-                    activeFilter != null ? " [" + activeFilter.formatStandard() + "]" : ""));
-            return;
-        }
-
-        String countText = currentSearchListings.size() == allFetchedListings.size()
-                ? String.format("%d listings", currentSearchListings.size())
-                : String.format("%d of %d listings", currentSearchListings.size(), allFetchedListings.size());
-        searchSummaryLabel.setText(countText + statusSummary + (snapshotModeToggle.isSelected() ? " • Snapshot" : ""));
-    }
-
-    private static String summarizeStatusCounts(Map<String, ComparisonEngine.StoreScrapeStatus> statuses) {
-        int live = 0;
-        int notFound = 0;
-        int blocked = 0;
-        for (ComparisonEngine.StoreScrapeStatus status : statuses.values()) {
-            switch (status.getState()) {
-                case LIVE -> live++;
-                case NOT_FOUND -> notFound++;
-                case BLOCKED -> blocked++;
+        } else {
+            List<ProductGroupingHelper.ProductGroup> groups =
+                    cachedListGroups != null ? cachedListGroups : List.of();
+            if (groups.isEmpty()) {
+                renderSearchEmptyState();
+            } else {
+                for (ProductGroupingHelper.ProductGroup group : groups) {
+                    resultsViewportPanel.add(buildListGroupCard(group));
+                    resultsViewportPanel.add(Box.createVerticalStrut(10));
+                }
             }
         }
-        List<String> parts = new ArrayList<>();
-        if (live > 0) {
-            parts.add(live + " live");
-        }
-        if (notFound > 0) {
-            parts.add(notFound + " not found");
-        }
-        if (blocked > 0) {
-            parts.add(blocked + " blocked");
-        }
-        return parts.isEmpty() ? "" : " (" + String.join(", ", parts) + ")";
+
+        resultsViewportPanel.revalidate();
+        resultsViewportPanel.repaint();
     }
 
-    private void addSearchRowToBasket(int modelRow) {
-        if (modelRow < 0 || modelRow >= currentSearchListings.size()) {
-            return;
+    private void renderSkeletonCards() {
+        if (isGridView) {
+            for (int s = 0; s < 2; s++) {
+                JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, 12, 0));
+                row.setOpaque(false);
+                row.setAlignmentX(Component.LEFT_ALIGNMENT);
+                for (int t = 0; t < 4; t++) {
+                    row.add(UiComponents.SkeletonCard.gridTile());
+                }
+                resultsViewportPanel.add(row);
+                resultsViewportPanel.add(Box.createVerticalStrut(14));
+            }
+        } else {
+            for (int i = 0; i < 3; i++) {
+                UiComponents.SkeletonCard skel = UiComponents.SkeletonCard.listCard();
+                skel.setAlignmentX(Component.LEFT_ALIGNMENT);
+                resultsViewportPanel.add(skel);
+                resultsViewportPanel.add(Box.createVerticalStrut(10));
+            }
         }
-        ProductListing selected = currentSearchListings.get(modelRow);
-        String queryText = !selected.getCategoryTag().isBlank()
-                ? selected.getCategoryTag().trim()
-                : (!searchField.getText().trim().isEmpty()
-                        ? searchField.getText().trim()
-                        : selected.getProductName());
-        basketItems.add(new BasketItem(queryText, selected.getQuantity()));
-        refreshBasketAndSummary();
+    }
+
+    private void renderSearchEmptyState() {
+        JPanel empty = new JPanel();
+        empty.setOpaque(false);
+        empty.setLayout(new BoxLayout(empty, BoxLayout.Y_AXIS));
+        empty.setBorder(BorderFactory.createEmptyBorder(48, 24, 48, 24));
+        empty.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        JLabel title = new JLabel("No matching products");
+        title.setFont(Theme.FONT_TITLE);
+        title.setForeground(Theme.textPrimary());
+        title.setAlignmentX(Component.CENTER_ALIGNMENT);
+
+        JLabel hint = new JLabel("Try a different search term or switch store filters.");
+        hint.setFont(Theme.FONT_BODY);
+        hint.setForeground(Theme.textMuted());
+        hint.setAlignmentX(Component.CENTER_ALIGNMENT);
+
+        empty.add(title);
+        empty.add(Box.createVerticalStrut(6));
+        empty.add(hint);
+        resultsViewportPanel.add(empty);
+    }
+
+    private JPanel buildListGroupCard(ProductGroupingHelper.ProductGroup group) {
+        UiComponents.RoundedCardPanel card = UiComponents.roundedCardPanel(new BorderLayout(0, 10), 12, 14);
+        card.setAlignmentX(Component.LEFT_ALIGNMENT);
+        card.setMaximumSize(new Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
+        if (!group.hasAnyInStock()) {
+            card.setCardAlpha(0.75f);
+        }
+
+        // Top header: 56x56 white-bg rounded thumbnail + top-aligned 2-line title
+        JPanel headerRow = new JPanel(new BorderLayout(12, 0));
+        headerRow.setOpaque(false);
+
+        UiComponents.RoundedImageBox thumbBox = new UiComponents.RoundedImageBox(56, 56);
+        thumbBox.setIcon(imageLoader.getThumbnail(group.getThumbnailUrl(), 56,
+                () -> thumbBox.setIcon(imageLoader.getThumbnail(group.getThumbnailUrl(), 56, null))));
+
+        JPanel titleWrap = new JPanel(new BorderLayout());
+        titleWrap.setOpaque(false);
+        JLabel titleLabel = new JLabel("<html>" + escapeHtml(clampText(group.getHeaderText(), 90)) + "</html>");
+        titleLabel.setFont(Theme.FONT_TITLE);
+        titleLabel.setForeground(Theme.textPrimary());
+        titleLabel.setVerticalAlignment(SwingConstants.TOP);
+        titleWrap.add(titleLabel, BorderLayout.NORTH);
+
+        headerRow.add(thumbBox, BorderLayout.WEST);
+        headerRow.add(titleWrap, BorderLayout.CENTER);
+
+        // Expandable raw detail
+        JLabel rawDetailLabel = new JLabel(
+                "<html>" + escapeHtml(group.getRawSummary()).replace("\n", "<br>") + "</html>");
+        rawDetailLabel.setFont(Theme.FONT_SUBTITLE);
+        rawDetailLabel.setForeground(Theme.textMuted());
+        rawDetailLabel.setVisible(expandedGroupKeys.contains(group.getGroupKey()));
+
+        // Store sub-rows
+        JPanel rowsPanel = new JPanel();
+        rowsPanel.setOpaque(false);
+        rowsPanel.setLayout(new BoxLayout(rowsPanel, BoxLayout.Y_AXIS));
+        List<ProductGroupingHelper.ProductRowData> rows = group.getRows();
+        for (int i = 0; i < rows.size(); i++) {
+            if (i > 0) {
+                rowsPanel.add(Box.createVerticalStrut(6));
+            }
+            rowsPanel.add(buildListStoreRow(rows.get(i)));
+        }
+
+        JPanel bodyStack = new JPanel();
+        bodyStack.setOpaque(false);
+        bodyStack.setLayout(new BoxLayout(bodyStack, BoxLayout.Y_AXIS));
+        rawDetailLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+        rowsPanel.setAlignmentX(Component.LEFT_ALIGNMENT);
+        bodyStack.add(rawDetailLabel);
+        if (rawDetailLabel.isVisible()) {
+            bodyStack.add(Box.createVerticalStrut(8));
+        }
+        bodyStack.add(rowsPanel);
+
+        card.add(headerRow, BorderLayout.NORTH);
+        card.add(bodyStack, BorderLayout.CENTER);
+
+        card.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        card.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mouseClicked(MouseEvent e) {
+                String key = group.getGroupKey();
+                boolean expand = !expandedGroupKeys.contains(key);
+                if (expand) {
+                    expandedGroupKeys.add(key);
+                } else {
+                    expandedGroupKeys.remove(key);
+                }
+                rawDetailLabel.setVisible(expand);
+                card.revalidate();
+                card.repaint();
+            }
+        });
+        return card;
+    }
+
+    private JPanel buildListStoreRow(ProductGroupingHelper.ProductRowData row) {
+        JPanel rowPanel = new JPanel(new BorderLayout(10, 0));
+        rowPanel.setOpaque(false);
+        rowPanel.setBorder(BorderFactory.createEmptyBorder(4, 2, 4, 2));
+
+        // Left: colored store dot + muted store name, and total price / Out of stock below
+        JPanel leftStack = new JPanel();
+        leftStack.setOpaque(false);
+        leftStack.setLayout(new BoxLayout(leftStack, BoxLayout.Y_AXIS));
+
+        UiComponents.StoreDotBadge storeBadge = new UiComponents.StoreDotBadge(row.getStoreName());
+        storeBadge.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        JPanel subMeta = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        subMeta.setOpaque(false);
+        subMeta.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        JLabel totalLabel = new JLabel(row.getTotalPriceText());
+        totalLabel.setFont(Theme.FONT_SUBTITLE);
+        totalLabel.setForeground(Theme.textMuted());
+        subMeta.add(totalLabel);
+
+        if (!row.isInStock()) {
+            subMeta.add(Box.createHorizontalStrut(8));
+            JLabel oosLabel = new JLabel("Out of stock");
+            oosLabel.setFont(Theme.FONT_SUBTITLE);
+            oosLabel.setForeground(Theme.textMuted());
+            subMeta.add(oosLabel);
+        }
+
+        leftStack.add(storeBadge);
+        leftStack.add(Box.createVerticalStrut(2));
+        leftStack.add(subMeta);
+
+        // Right: optional Cheapest pill + bold unit price + neutral '+' button
+        JPanel rightControls = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        rightControls.setOpaque(false);
+
+        if (row.isCheapestRow()) {
+            UiComponents.PillLabel cheapestPill = UiComponents.statusBadge(
+                    "Cheapest", Theme.accentTint(), Theme.onAccentTint(), null);
+            rightControls.add(cheapestPill);
+        }
+
+        JLabel unitPriceLabel = new JLabel(row.getUnitPriceText());
+        unitPriceLabel.setFont(Theme.FONT_BIG_PRICE);
+        unitPriceLabel.setForeground(row.isCheapestRow() ? Theme.accent() : Theme.textPrimary());
+        rightControls.add(unitPriceLabel);
+
+        JButton addBtn = Theme.secondaryButton("+");
+        addBtn.setFont(Theme.FONT_SECTION);
+        addBtn.setPreferredSize(new Dimension(42, 36));
+        addBtn.setEnabled(row.isInStock());
+        addBtn.setToolTipText("Add to basket");
+        addBtn.addActionListener(e -> onProductAddToBasket(row.getListing()));
+        rightControls.add(addBtn);
+
+        rowPanel.add(leftStack, BorderLayout.CENTER);
+        rowPanel.add(rightControls, BorderLayout.EAST);
+        return rowPanel;
+    }
+
+    private JPanel buildGridShelfComponent(ProductGroupingHelper.ProductShelf shelf) {
+        JPanel shelfPanel = new JPanel(new BorderLayout(0, 8));
+        shelfPanel.setOpaque(false);
+        shelfPanel.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        JPanel shelfHeader = new JPanel(new BorderLayout(8, 0));
+        shelfHeader.setOpaque(false);
+
+        JLabel shelfTitle = new JLabel(shelf.getShelfTitle());
+        shelfTitle.setFont(Theme.FONT_TITLE);
+        shelfTitle.setForeground(Theme.textPrimary());
+
+        JLabel shelfCount = new JLabel(shelf.getItemCountText());
+        shelfCount.setFont(Theme.FONT_SUBTITLE);
+        shelfCount.setForeground(Theme.textMuted());
+
+        shelfHeader.add(shelfTitle, BorderLayout.WEST);
+        shelfHeader.add(shelfCount, BorderLayout.EAST);
+        shelfPanel.add(shelfHeader, BorderLayout.NORTH);
+
+        JPanel tilesRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 12, 2));
+        tilesRow.setOpaque(false);
+        for (ProductGroupingHelper.ProductShelfTile tile : shelf.getTiles()) {
+            tilesRow.add(buildGridTileCard(tile));
+        }
+
+        JScrollPane hScroll = new JScrollPane(tilesRow);
+        hScroll.setBorder(BorderFactory.createEmptyBorder());
+        hScroll.setVerticalScrollBarPolicy(ScrollPaneConstants.VERTICAL_SCROLLBAR_NEVER);
+        hScroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED);
+        hScroll.getHorizontalScrollBar().setUnitIncrement(24);
+        hScroll.setOpaque(false);
+        hScroll.getViewport().setOpaque(false);
+
+        shelfPanel.add(hScroll, BorderLayout.CENTER);
+        return shelfPanel;
+    }
+
+    private JPanel buildGridTileCard(ProductGroupingHelper.ProductShelfTile tile) {
+        UiComponents.RoundedCardPanel card = UiComponents.roundedCardPanel(new BorderLayout(0, 8), 12, 10);
+        card.setPreferredSize(new Dimension(164, 276));
+        if (!tile.isInStock()) {
+            card.setCardAlpha(0.55f);
+        }
+
+        // Top 132x132 white-bg image box with floating circular '+' button
+        UiComponents.RoundedImageBox imageBox = new UiComponents.RoundedImageBox(144, 132);
+        imageBox.setIcon(imageLoader.getThumbnail(tile.getThumbnailUrl(), 132,
+                () -> imageBox.setIcon(imageLoader.getThumbnail(tile.getThumbnailUrl(), 132, null))));
+        imageBox.enableAddButton(e -> onProductAddToBasket(tile.getListing()));
+        imageBox.setAddButtonEnabled(tile.isInStock());
+
+        // Metadata stack below image
+        JPanel meta = new JPanel();
+        meta.setOpaque(false);
+        meta.setLayout(new BoxLayout(meta, BoxLayout.Y_AXIS));
+
+        JPanel priceRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        priceRow.setOpaque(false);
+        priceRow.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        boolean isCheapest = tile.isInStock() && tile.isCheapestInShelf();
+        JLabel unitPrice = new JLabel(tile.getUnitPriceText());
+        unitPrice.setFont(Theme.FONT_TITLE);
+        unitPrice.setForeground(isCheapest ? Theme.accent() : Theme.textPrimary());
+        priceRow.add(unitPrice);
+        priceRow.add(Box.createHorizontalStrut(6));
+
+        JLabel totalPrice = new JLabel(tile.getTotalPriceText());
+        totalPrice.setFont(Theme.FONT_SUBTITLE);
+        totalPrice.setForeground(Theme.textMuted());
+        priceRow.add(totalPrice);
+        meta.add(priceRow);
+
+        if (isCheapest) {
+            meta.add(Box.createVerticalStrut(4));
+            UiComponents.PillLabel cheapestPill = UiComponents.statusBadge(
+                    "Cheapest", Theme.accentTint(), Theme.onAccentTint(), null);
+            cheapestPill.setAlignmentX(Component.LEFT_ALIGNMENT);
+            meta.add(cheapestPill);
+        } else if (!tile.isInStock()) {
+            meta.add(Box.createVerticalStrut(4));
+            JLabel oosLabel = new JLabel("Out of stock");
+            oosLabel.setFont(Theme.FONT_SUBTITLE);
+            oosLabel.setForeground(Theme.textMuted());
+            oosLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+            meta.add(oosLabel);
+        }
+
+        meta.add(Box.createVerticalStrut(4));
+        JLabel nameLabel = new JLabel(
+                "<html><div style='width:136px;'>" + escapeHtml(clampText(tile.getDisplayName(), 48)) + "</div></html>");
+        nameLabel.setFont(Theme.FONT_BODY);
+        nameLabel.setForeground(Theme.textPrimary());
+        nameLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+        meta.add(nameLabel);
+
+        meta.add(Box.createVerticalStrut(4));
+        UiComponents.StoreDotBadge storeBadge = new UiComponents.StoreDotBadge(tile.getListing().getStoreName());
+        storeBadge.setAlignmentX(Component.LEFT_ALIGNMENT);
+        meta.add(storeBadge);
+
+        JLabel rawDetail = new JLabel(
+                "<html><div style='width:136px;'>" + escapeHtml(tile.getRawDetail()) + "</div></html>");
+        rawDetail.setFont(Theme.FONT_SUBTITLE);
+        rawDetail.setForeground(Theme.textMuted());
+        rawDetail.setAlignmentX(Component.LEFT_ALIGNMENT);
+        rawDetail.setVisible(expandedTileKeys.contains(tile.getTileKey()));
+        meta.add(Box.createVerticalStrut(4));
+        meta.add(rawDetail);
+
+        card.add(imageBox, BorderLayout.NORTH);
+        card.add(meta, BorderLayout.CENTER);
+
+        card.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        card.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mouseClicked(MouseEvent e) {
+                String key = tile.getTileKey();
+                boolean expand = !expandedTileKeys.contains(key);
+                if (expand) {
+                    expandedTileKeys.add(key);
+                } else {
+                    expandedTileKeys.remove(key);
+                }
+                rawDetail.setVisible(expand);
+                if (expand) {
+                    card.setPreferredSize(null);
+                } else {
+                    card.setPreferredSize(new Dimension(164, 276));
+                }
+                card.revalidate();
+                card.repaint();
+            }
+        });
+        return card;
+    }
+
+    private void onProductAddToBasket(ProductListing listing) {
+        String rawName = listing.getProductName();
+        int parenIdx = rawName.indexOf('(');
+        String splitName = (parenIdx >= 0 ? rawName.substring(0, parenIdx) : rawName).trim();
+        String queryName = splitName.isEmpty() ? rawName.trim() : splitName;
+        NormalizedQuantity unitQty = listing.getQuantity();
+
+        int existingIndex = -1;
+        for (int i = 0; i < basketItems.size(); i++) {
+            BasketItem existing = basketItems.get(i);
+            if (existing.getQuery().equalsIgnoreCase(queryName)
+                    && existing.getUnitQuantity().isCompatibleWith(unitQty)
+                    && Math.abs(existing.getUnitQuantity().getBaseAmount() - unitQty.getBaseAmount()) < 1e-6) {
+                existingIndex = i;
+                break;
+            }
+        }
+
+        if (existingIndex >= 0) {
+            BasketItem existing = basketItems.get(existingIndex);
+            basketItems.set(existingIndex, existing.withQuantityCount(existing.getQuantityCount() + 1));
+        } else {
+            basketItems.add(new BasketItem(queryName, unitQty, 1));
+        }
+
+        updateBottomBarSummary();
+        refreshOptimizerDialogIfOpen();
         runOptimizeAsync();
     }
 
-    private void addBasketItemFromForm() {
-        String itemQuery = basketItemField.getText().trim();
-        String qtyText = basketQtyField.getText().trim();
-        if (itemQuery.isEmpty()) {
-            JOptionPane.showMessageDialog(this, "Please enter an item name.", "Invalid Item", JOptionPane.WARNING_MESSAGE);
+    private void onBasketQuantityChanged(int index, int delta) {
+        if (index < 0 || index >= basketItems.size() || delta == 0) {
             return;
         }
-        try {
-            NormalizedQuantity qty = NormalizedQuantity.parse(qtyText);
-            basketItems.add(new BasketItem(itemQuery, qty));
-            basketItemField.setText("");
-            refreshBasketAndSummary();
-            runOptimizeAsync();
-        } catch (UnitParseException ex) {
-            JOptionPane.showMessageDialog(this, ex.getMessage(), "UnitParseException", JOptionPane.ERROR_MESSAGE);
+        BasketItem current = basketItems.get(index);
+        int nextCount = current.getQuantityCount() + delta;
+        if (nextCount <= 0) {
+            onBasketItemRemoved(index);
+            return;
         }
+        basketItems.set(index, current.withQuantityCount(nextCount));
+        updateBottomBarSummary();
+        refreshOptimizerDialogIfOpen();
+        runOptimizeAsync();
     }
 
-    private void removeBasketRow(int modelRow) {
-        if (modelRow >= 0 && modelRow < basketItems.size()) {
-            basketItems.remove(modelRow);
-            refreshBasketAndSummary();
+    private void onBasketItemRemoved(int index) {
+        if (index >= 0 && index < basketItems.size()) {
+            basketItems.remove(index);
+            if (basketItems.isEmpty()) {
+                optimizeGeneration.incrementAndGet();
+                if (activeOptimizeFuture != null) {
+                    activeOptimizeFuture.cancel(true);
+                }
+                lastComparisonReport = null;
+            }
+            updateBottomBarSummary();
+            refreshOptimizerDialogIfOpen();
             if (!basketItems.isEmpty()) {
                 runOptimizeAsync();
             }
         }
-    }
-
-    private String basketSignature(List<BasketItem> items) {
-        StringBuilder sb = new StringBuilder();
-        for (BasketItem item : items) {
-            sb.append(item.getQuery().toLowerCase(Locale.ROOT))
-                    .append(':')
-                    .append(item.getDesiredQuantity().formatStandard())
-                    .append('|');
-        }
-        return sb.toString();
-    }
-
-    private void runOptimizeAsync() {
-        if (basketItems.isEmpty()) {
-            lastComparisonReport = null;
-            refreshBasketAndSummary();
-            return;
-        }
-        final List<BasketItem> snapshotItems = new ArrayList<>(basketItems);
-        final String sig = basketSignature(snapshotItems);
-
-        if (snapshotModeToggle.isSelected()) {
-            ComparisonEngine.ComparisonReport cached = sessionBasketSnapshots.get(sig);
-            if (cached != null) {
-                lastComparisonReport = cached;
-                refreshBasketAndSummary();
-                updateStatusStrip(cached.getStoreStatuses());
-            } else {
-                alertsArea.setText("Snapshot mode active: switch to Live to optimize the updated basket.");
-            }
-            return;
-        }
-
-        final int gen = ++optimizeGeneration;
-        alertsArea.setText("Optimizing Split vs Single-Store across live stores...");
-
-        new SwingWorker<ComparisonEngine.ComparisonReport, Void>() {
-            @Override
-            protected ComparisonEngine.ComparisonReport doInBackground() {
-                return engine.compareBasket(snapshotItems, Set.of());
-            }
-
-            @Override
-            protected void done() {
-                if (gen != optimizeGeneration) {
-                    return;
-                }
-                try {
-                    ComparisonEngine.ComparisonReport report = get();
-                    sessionBasketSnapshots.put(sig, report);
-                    lastComparisonReport = report;
-                    refreshBasketAndSummary();
-                    updateStatusStrip(report.getStoreStatuses());
-                } catch (Exception ex) {
-                    alertsArea.setText("Optimization error: " + ex.getMessage());
-                }
-            }
-        }.execute();
-    }
-
-    private void refreshBasketAndSummary() {
-        basketTableModel.setRowCount(0);
-
-        BasketResult activeResult = null;
-        if (lastComparisonReport != null) {
-            activeResult = splitStrategyBtn.isSelected()
-                    ? lastComparisonReport.getSplitCartResult()
-                    : lastComparisonReport.getSingleStoreResult();
-        }
-
-        Map<BasketItem, BasketResult.AllocatedLine> lineByItem = new LinkedHashMap<>();
-        if (activeResult != null) {
-            for (BasketResult.AllocatedLine line : activeResult.getAllLines()) {
-                lineByItem.put(line.getRequestedItem(), line);
-            }
-        }
-
-        for (BasketItem item : basketItems) {
-            BasketResult.AllocatedLine line = lineByItem.get(item);
-            String storePack;
-            String cost;
-            if (lastComparisonReport == null) {
-                storePack = "Pending...";
-                cost = "—";
-            } else if (line == null) {
-                storePack = "Missing";
-                cost = "—";
-            } else {
-                ProductListing l = line.getChosenListing();
-                storePack = l.getStoreName() + " (" + l.getQuantity().formatStandard() + " ×" + line.getPacksToBuy() + ")";
-                cost = String.format("৳%.2f", line.getLineSubtotal());
-            }
-            basketTableModel.addRow(new Object[]{
-                    item.getQuery(),
-                    item.getDesiredQuantity().formatStandard(),
-                    storePack,
-                    cost,
-                    "×"
-            });
-        }
-
-        if (activeResult == null || basketItems.isEmpty()) {
-            subtotalValueLabel.setText("৳ 0.00");
-            deliveryValueLabel.setText("৳ 0.00");
-            savingsValueLabel.setText("৳ 0.00");
-            grandTotalValueLabel.setText("৳ 0.00");
-            basketSavingsCard.update("৳ 0.00", Theme.AMBER, "Add items to compare");
-            if (basketItems.isEmpty()) {
-                alertsArea.setText("Basket is empty. Click '+ Basket' on any item or load a preset.");
-            }
-            return;
-        }
-
-        double savings = lastComparisonReport.getSavingsOverSingleStore();
-        subtotalValueLabel.setText(String.format("৳ %.2f", activeResult.getItemsTotal()));
-        deliveryValueLabel.setText(String.format("৳ %.2f", activeResult.getDeliveryTotal()));
-        savingsValueLabel.setText(String.format("৳ %.2f", savings));
-        grandTotalValueLabel.setText(String.format("৳ %.2f", activeResult.getGrandTotal()));
-
-        BasketResult recommended = lastComparisonReport.getRecommendedResult();
-        boolean splitWins = recommended == lastComparisonReport.getSplitCartResult() && savings > 1e-6;
-        basketSavingsCard.update(
-                String.format("৳ %.2f", savings),
-                splitWins ? Theme.EMERALD : Theme.AMBER,
-                splitWins
-                        ? "Split across " + recommended.getStoreCount() + " stores wins"
-                        : "Single-Store (" + activeResult.getStoreCount() + " store) optimal");
-
-        StringBuilder alerts = new StringBuilder();
-        for (ComparisonEngine.StoreScrapeStatus status : lastComparisonReport.getStoreStatuses().values()) {
-            if (status.getState() == ComparisonEngine.StoreStatusState.BLOCKED) {
-                alerts.append("• [BLOCKED] ").append(status.getMessage()).append("\n");
-            }
-        }
-        for (String warning : activeResult.getWarnings()) {
-            alerts.append("• ").append(warning).append("\n");
-        }
-        if (alerts.isEmpty()) {
-            if (activeResult.getDeliveryTotal() == 0.0 && activeResult.getItemsTotal() > 0) {
-                alerts.append("• Free delivery threshold unlocked across active store(s)!\n");
-            }
-            alerts.append("• All ").append(basketItems.size()).append(" basket items in stock & verified.");
-        }
-        alertsArea.setText(alerts.toString());
-        alertsArea.setCaretPosition(0);
-    }
-
-    private void onThumbnailLoaded() {
-        updateSearchClockAndCacheStatus();
-        searchTable.repaint();
-    }
-
-    private void updateSearchClockAndCacheStatus() {
-        searchClockLabel.setText(formatClock12h(LocalTime.now()));
-        int cached = imageLoader.getCachedFileCount();
-        imageCacheStatusLabel.setText("image_cache/: " + cached + (cached == 1 ? " img" : " imgs"));
-    }
-
-    private void updateStatusStrip(Map<String, ComparisonEngine.StoreScrapeStatus> statuses) {
-        statusStrip.removeAll();
-        JLabel prefix = new JLabel("Live Store Status:");
-        prefix.setFont(Theme.FONT_BADGE);
-        prefix.setForeground(Theme.TEXT_MUTED);
-        statusStrip.add(prefix);
-
-        if (statuses.isEmpty()) {
-            UiComponents.PillLabel none = UiComponents.statusBadge(
-                    "No Stores Selected", Theme.BG_CARD, Theme.TEXT_MUTED, Theme.BORDER_SUBTLE);
-            statusStrip.add(none);
-        }
-
-        for (ComparisonEngine.StoreScrapeStatus status : statuses.values()) {
-            UiComponents.PillLabel badge = switch (status.getState()) {
-                case LIVE -> UiComponents.statusBadge(
-                        status.getStoreName() + ": LIVE",
-                        Theme.WINNER_BG, Theme.EMERALD, Theme.EMERALD);
-                case NOT_FOUND -> UiComponents.statusBadge(
-                        status.getStoreName() + ": Not Found",
-                        Theme.BG_CARD, Theme.TEXT_MUTED, Theme.BORDER_SUBTLE);
-                case BLOCKED -> UiComponents.statusBadge(
-                        status.getStoreName() + ": BLOCKED",
-                        Theme.OUT_OF_STOCK_BG, Theme.CORAL_RED, Theme.CORAL_RED);
-            };
-            badge.setToolTipText(status.getMessage());
-            statusStrip.add(badge);
-        }
-
-        if (snapshotModeToggle.isSelected()) {
-            statusStrip.add(UiComponents.statusBadge(
-                    "UI Snapshot Replay", Theme.WARN_BG, Theme.AMBER, Theme.AMBER));
-        }
-
-        statusStrip.revalidate();
-        statusStrip.repaint();
     }
 
     private void loadMonthlyBazaarPreset() {
@@ -1292,17 +1338,651 @@ public final class BazaarCompareFrame extends JFrame {
             basketItems.add(new BasketItem("Tea", NormalizedQuantity.parse("400 gm")));
         } catch (UnitParseException ignored) {
         }
-        refreshBasketAndSummary();
+        updateBottomBarSummary();
     }
 
-    private void loadSmallBasketPreset() {
-        basketItems.clear();
-        try {
-            basketItems.add(new BasketItem("Milk", NormalizedQuantity.parse("1 L")));
-            basketItems.add(new BasketItem("Eggs", NormalizedQuantity.parse("1 hali")));
-            basketItems.add(new BasketItem("Sugar", NormalizedQuantity.parse("1 kg")));
-        } catch (UnitParseException ignored) {
+    private void runOptimizeAsync() {
+        if (basketItems.isEmpty()) {
+            lastComparisonReport = null;
+            updateBottomBarSummary();
+            refreshOptimizerDialogIfOpen();
+            return;
         }
-        refreshBasketAndSummary();
+        final int gen = optimizeGeneration.incrementAndGet();
+        if (activeOptimizeFuture != null) {
+            activeOptimizeFuture.cancel(true);
+        }
+        final List<BasketItem> snapshot = new ArrayList<>(basketItems);
+        updateBottomBarSummary();
+
+        activeOptimizeFuture = optimizeExecutor.submit(() -> {
+            ComparisonEngine.ComparisonReport report = engine.compareBasket(snapshot, Set.of());
+            SwingUtilities.invokeLater(() -> {
+                if (!isDisplayable() || gen != optimizeGeneration.get()) {
+                    return;
+                }
+                lastComparisonReport = report;
+                updateBottomBarSummary();
+                refreshOptimizerDialogIfOpen();
+            });
+        });
+    }
+
+    private void updateBottomBarSummary() {
+        int totalUnits = 0;
+        for (BasketItem item : basketItems) {
+            totalUnits += item.getQuantityCount();
+        }
+        if (totalUnits == 0) {
+            bottomBarSummaryLabel.setText("🛒 0 items · ৳0");
+            return;
+        }
+        if (lastComparisonReport == null) {
+            bottomBarSummaryLabel.setText(String.format(
+                    Locale.ROOT,
+                    "🛒 %d item%s · Calculating...",
+                    totalUnits,
+                    totalUnits == 1 ? "" : "s"));
+            return;
+        }
+        BasketResult active = getActiveStrategyResult(lastComparisonReport);
+        bottomBarSummaryLabel.setText(String.format(
+                Locale.ROOT,
+                "🛒 %d item%s · %s",
+                totalUnits,
+                totalUnits == 1 ? "" : "s",
+                ProductGroupingHelper.formatBdt(active.getGrandTotal())));
+    }
+
+    private BasketResult getActiveStrategyResult(ComparisonEngine.ComparisonReport report) {
+        return useSplitStrategy ? report.getSplitCartResult() : report.getSingleStoreResult();
+    }
+
+    private void showStartupNoticeDialog() {
+        if (!isDisplayable()) {
+            return;
+        }
+        JDialog noticeDialog = new JDialog(this, "BazaarCompare BD", Dialog.ModalityType.APPLICATION_MODAL);
+        noticeDialog.setResizable(false);
+
+        JPanel panel = new JPanel(new BorderLayout(0, 16));
+        panel.setBackground(Theme.bgElevated());
+        panel.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(Theme.borderSubtle(), 1),
+                BorderFactory.createEmptyBorder(20, 22, 18, 22)));
+
+        JLabel msgLabel = new JLabel(
+                "<html>" + escapeHtml(STARTUP_NOTICE_MESSAGE).replace("\n", "<br>") + "</html>");
+        msgLabel.setFont(Theme.FONT_BODY.deriveFont(14f));
+        msgLabel.setForeground(Theme.textPrimary());
+
+        JButton okBtn = Theme.primaryButton("OK");
+        okBtn.setPreferredSize(new Dimension(84, 38));
+        okBtn.addActionListener(e -> noticeDialog.dispose());
+
+        JPanel btnRow = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
+        btnRow.setOpaque(false);
+        btnRow.add(okBtn);
+
+        panel.add(msgLabel, BorderLayout.CENTER);
+        panel.add(btnRow, BorderLayout.SOUTH);
+
+        noticeDialog.setContentPane(panel);
+        noticeDialog.pack();
+        noticeDialog.setLocationRelativeTo(this);
+        noticeDialog.setVisible(true);
+    }
+
+    private void showOptimizerDialog() {
+        if (optimizerDialog != null && optimizerDialog.isShowing()) {
+            optimizerDialog.toFront();
+            refreshOptimizerDialogIfOpen();
+            return;
+        }
+
+        optimizerDialog = new JDialog(this, "Basket Optimizer", false);
+        optimizerDialog.setSize(480, 620);
+        optimizerDialog.setMinimumSize(new Dimension(420, 480));
+        optimizerDialog.setLocationRelativeTo(this);
+
+        optimizerRootPanel = new JPanel(new BorderLayout(0, 12));
+        optimizerRootPanel.setBorder(BorderFactory.createEmptyBorder(16, 16, 16, 16));
+
+        // Top: header + equal-width strategy tabs
+        JPanel topPanel = new JPanel();
+        topPanel.setOpaque(false);
+        topPanel.setLayout(new BoxLayout(topPanel, BoxLayout.Y_AXIS));
+
+        JPanel headerRow = new JPanel(new BorderLayout(8, 0));
+        headerRow.setOpaque(false);
+        headerRow.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        optimizerTitleLabel = new JLabel("Basket Optimizer");
+        optimizerTitleLabel.setFont(Theme.FONT_BIG_PRICE);
+
+        optimizerMoreBtn = Theme.secondaryButton("⋯");
+        optimizerMoreBtn.setPreferredSize(new Dimension(44, 38));
+        optimizerMoreBtn.setToolTipText("Basket options");
+        optimizerMoreBtn.addActionListener(e -> showBasketOverflowMenu());
+
+        headerRow.add(optimizerTitleLabel, BorderLayout.CENTER);
+        headerRow.add(optimizerMoreBtn, BorderLayout.EAST);
+        topPanel.add(headerRow);
+        topPanel.add(Box.createVerticalStrut(12));
+
+        JPanel strategyRow = new JPanel(new GridLayout(1, 2, 8, 0));
+        strategyRow.setOpaque(false);
+        strategyRow.setAlignmentX(Component.LEFT_ALIGNMENT);
+        strategyRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 42));
+        splitStrategyBtn.setSelected(useSplitStrategy);
+        singleStrategyBtn.setSelected(!useSplitStrategy);
+        splitStrategyBtn.addActionListener(e -> {
+            useSplitStrategy = true;
+            splitStrategyBtn.setSelected(true);
+            singleStrategyBtn.setSelected(false);
+            updateStrategyTabsStyle();
+            updateBottomBarSummary();
+            refreshOptimizerDialogIfOpen();
+        });
+        singleStrategyBtn.addActionListener(e -> {
+            useSplitStrategy = false;
+            splitStrategyBtn.setSelected(false);
+            singleStrategyBtn.setSelected(true);
+            updateStrategyTabsStyle();
+            updateBottomBarSummary();
+            refreshOptimizerDialogIfOpen();
+        });
+        strategyRow.add(splitStrategyBtn);
+        strategyRow.add(singleStrategyBtn);
+        topPanel.add(strategyRow);
+
+        optimizerRootPanel.add(topPanel, BorderLayout.NORTH);
+
+        // Center host switching between Empty state and Active Content
+        optimizerBodyHost = new JPanel(new BorderLayout());
+        optimizerBodyHost.setOpaque(false);
+
+        optimizerEmptyPanel = buildOptimizerEmptyPanel();
+        optimizerContentPanel = buildOptimizerContentPanel();
+
+        optimizerRootPanel.add(optimizerBodyHost, BorderLayout.CENTER);
+        optimizerDialog.setContentPane(optimizerRootPanel);
+
+        applyOptimizerDialogTheme();
+        refreshOptimizerDialogIfOpen();
+        optimizerDialog.setVisible(true);
+    }
+
+    private JPanel buildOptimizerEmptyPanel() {
+        JPanel empty = new JPanel();
+        empty.setOpaque(false);
+        empty.setLayout(new BoxLayout(empty, BoxLayout.Y_AXIS));
+        empty.setBorder(BorderFactory.createEmptyBorder(48, 24, 48, 24));
+
+        JLabel title = new JLabel("Your basket is empty");
+        title.setFont(Theme.FONT_TITLE);
+        title.setForeground(Theme.textPrimary());
+        title.setAlignmentX(Component.CENTER_ALIGNMENT);
+
+        JLabel hint = new JLabel("<html><center>Add products from search results to compare cheapest split vs single-store checkout.</center></html>");
+        hint.setFont(Theme.FONT_BODY);
+        hint.setForeground(Theme.textMuted());
+        hint.setAlignmentX(Component.CENTER_ALIGNMENT);
+
+        JButton searchProductsBtn = Theme.primaryButton("Search products");
+        searchProductsBtn.setAlignmentX(Component.CENTER_ALIGNMENT);
+        searchProductsBtn.addActionListener(e -> {
+            if (optimizerDialog != null) {
+                optimizerDialog.dispose();
+            }
+            searchField.requestFocusInWindow();
+        });
+
+        empty.add(title);
+        empty.add(Box.createVerticalStrut(6));
+        empty.add(hint);
+        empty.add(Box.createVerticalStrut(16));
+        empty.add(searchProductsBtn);
+        return empty;
+    }
+
+    private JPanel buildOptimizerContentPanel() {
+        JPanel content = new JPanel(new BorderLayout(0, 10));
+        content.setOpaque(false);
+
+        optimizerItemsList = new JPanel();
+        optimizerItemsList.setOpaque(false);
+        optimizerItemsList.setLayout(new BoxLayout(optimizerItemsList, BoxLayout.Y_AXIS));
+
+        optimizerItemsScroll = new JScrollPane(optimizerItemsList);
+        optimizerItemsScroll.setBorder(BorderFactory.createEmptyBorder());
+        optimizerItemsScroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
+        optimizerItemsScroll.getVerticalScrollBar().setUnitIncrement(16);
+        optimizerItemsScroll.setOpaque(false);
+        optimizerItemsScroll.getViewport().setOpaque(false);
+        content.add(optimizerItemsScroll, BorderLayout.CENTER);
+
+        JPanel footer = new JPanel();
+        footer.setOpaque(false);
+        footer.setLayout(new BoxLayout(footer, BoxLayout.Y_AXIS));
+
+        optimizerWarningsLabel = new JLabel();
+        optimizerWarningsLabel.setFont(Theme.FONT_SUBTITLE);
+        optimizerWarningsLabel.setForeground(Theme.amber());
+        optimizerWarningsLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+        optimizerWarningsLabel.setVisible(false);
+        footer.add(optimizerWarningsLabel);
+
+        optimizerSummaryCard = UiComponents.roundedCardPanel(new BorderLayout(), 12, 12);
+        optimizerSummaryCard.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        JPanel summaryStack = new JPanel();
+        summaryStack.setOpaque(false);
+        summaryStack.setLayout(new BoxLayout(summaryStack, BoxLayout.Y_AXIS));
+
+        summarySubtotalTitle = new JLabel("Items subtotal");
+        summarySubtotalValue = new JLabel("৳0");
+        summaryDeliveryTitle = new JLabel("Delivery fees");
+        summaryDeliveryValue = new JLabel("৳0");
+        summarySavingsTitle = new JLabel("Estimated savings");
+        summarySavingsValue = new JLabel("৳0");
+        summaryGrandTotalTitle = new JLabel("Grand total");
+        summaryGrandTotalValue = new JLabel("৳0");
+
+        summaryStack.add(makeSummaryRow(summarySubtotalTitle, summarySubtotalValue));
+        summaryStack.add(Box.createVerticalStrut(4));
+        summaryStack.add(makeSummaryRow(summaryDeliveryTitle, summaryDeliveryValue));
+
+        summarySavingsRow = makeSummaryRow(summarySavingsTitle, summarySavingsValue);
+        summarySavingsRow.setVisible(false);
+        summaryStack.add(Box.createVerticalStrut(4));
+        summaryStack.add(summarySavingsRow);
+
+        summaryDivider = new JPanel();
+        summaryDivider.setMaximumSize(new Dimension(Integer.MAX_VALUE, 1));
+        summaryDivider.setPreferredSize(new Dimension(100, 1));
+        summaryStack.add(Box.createVerticalStrut(8));
+        summaryStack.add(summaryDivider);
+        summaryStack.add(Box.createVerticalStrut(8));
+
+        summaryStack.add(makeSummaryRow(summaryGrandTotalTitle, summaryGrandTotalValue));
+        optimizerSummaryCard.add(summaryStack, BorderLayout.CENTER);
+        footer.add(optimizerSummaryCard);
+        footer.add(Box.createVerticalStrut(10));
+
+        reoptimizeBtn = Theme.primaryButton("Re-Calculate");
+        reoptimizeBtn.setAlignmentX(Component.LEFT_ALIGNMENT);
+        reoptimizeBtn.setMaximumSize(new Dimension(Integer.MAX_VALUE, 44));
+        reoptimizeBtn.setPreferredSize(new Dimension(100, 44));
+        reoptimizeBtn.addActionListener(e -> runOptimizeAsync());
+        footer.add(reoptimizeBtn);
+
+        content.add(footer, BorderLayout.SOUTH);
+        return content;
+    }
+
+    private static JPanel makeSummaryRow(JLabel left, JLabel right) {
+        JPanel row = new JPanel(new BorderLayout(8, 0));
+        row.setOpaque(false);
+        row.setAlignmentX(Component.LEFT_ALIGNMENT);
+        row.add(left, BorderLayout.WEST);
+        row.add(right, BorderLayout.EAST);
+        return row;
+    }
+
+    private void showBasketOverflowMenu() {
+        JPopupMenu menu = new JPopupMenu();
+        menu.setBackground(Theme.bgElevated());
+        menu.setBorder(BorderFactory.createLineBorder(Theme.borderSubtle(), 1));
+
+        JMenuItem loadPresetItem = new JMenuItem("Load Preset");
+        loadPresetItem.setFont(Theme.FONT_BODY);
+        loadPresetItem.setForeground(Theme.textPrimary());
+        loadPresetItem.setBackground(Theme.bgElevated());
+        loadPresetItem.addActionListener(e -> {
+            loadMonthlyBazaarPreset();
+            refreshOptimizerDialogIfOpen();
+            runOptimizeAsync();
+        });
+
+        JMenuItem clearItem = new JMenuItem("Clear");
+        clearItem.setFont(Theme.FONT_BODY);
+        clearItem.setForeground(Theme.textPrimary());
+        clearItem.setBackground(Theme.bgElevated());
+        clearItem.addActionListener(e -> {
+            optimizeGeneration.incrementAndGet();
+            if (activeOptimizeFuture != null) {
+                activeOptimizeFuture.cancel(true);
+            }
+            basketItems.clear();
+            lastComparisonReport = null;
+            updateBottomBarSummary();
+            refreshOptimizerDialogIfOpen();
+        });
+
+        menu.add(loadPresetItem);
+        menu.add(clearItem);
+        menu.show(optimizerMoreBtn, 0, optimizerMoreBtn.getHeight() + 4);
+    }
+
+    private void applyOptimizerDialogTheme() {
+        if (optimizerRootPanel == null) {
+            return;
+        }
+        optimizerRootPanel.setBackground(Theme.bgElevated());
+        optimizerTitleLabel.setForeground(Theme.textPrimary());
+        Theme.styleSecondaryButton(optimizerMoreBtn);
+        optimizerMoreBtn.setMargin(new Insets(4, 10, 4, 10));
+        updateStrategyTabsStyle();
+
+        optimizerSummaryCard.setCardColors(Theme.bgCanvas(), Theme.borderSubtle());
+        summarySubtotalTitle.setFont(Theme.FONT_SUBTITLE);
+        summarySubtotalTitle.setForeground(Theme.textMuted());
+        summarySubtotalValue.setFont(Theme.FONT_SUBTITLE);
+        summarySubtotalValue.setForeground(Theme.textMuted());
+
+        summaryDeliveryTitle.setFont(Theme.FONT_SUBTITLE);
+        summaryDeliveryTitle.setForeground(Theme.textMuted());
+        summaryDeliveryValue.setFont(Theme.FONT_SUBTITLE);
+        summaryDeliveryValue.setForeground(Theme.textMuted());
+
+        summarySavingsTitle.setFont(Theme.FONT_SUBTITLE);
+        summarySavingsTitle.setForeground(Theme.textMuted());
+        summarySavingsValue.setFont(Theme.FONT_BADGE.deriveFont(12f));
+        summarySavingsValue.setForeground(Theme.accent());
+
+        summaryDivider.setBackground(Theme.borderSubtle());
+
+        summaryGrandTotalTitle.setFont(Theme.FONT_BOLD);
+        summaryGrandTotalTitle.setForeground(Theme.textPrimary());
+        summaryGrandTotalValue.setFont(Theme.FONT_BIG_PRICE);
+        summaryGrandTotalValue.setForeground(Theme.textPrimary());
+
+        optimizerWarningsLabel.setForeground(Theme.amber());
+        Theme.stylePrimaryButton(reoptimizeBtn);
+        reoptimizeBtn.setMargin(new Insets(8, 16, 8, 16));
+    }
+
+    private void updateStrategyTabsStyle() {
+        styleStrategyTab(splitStrategyBtn, useSplitStrategy);
+        styleStrategyTab(singleStrategyBtn, !useSplitStrategy);
+    }
+
+    private static void styleStrategyTab(JToggleButton btn, boolean selected) {
+        btn.setFocusPainted(false);
+        btn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        btn.putClientProperty(FlatClientProperties.BUTTON_TYPE, FlatClientProperties.BUTTON_TYPE_ROUND_RECT);
+        if (selected) {
+            btn.setBackground(Theme.primary());
+            btn.setForeground(Theme.onPrimary());
+            btn.setFont(Theme.FONT_BOLD);
+            btn.putClientProperty(FlatClientProperties.STYLE,
+                    "arc: 12; borderWidth: 0; focusWidth: 0; innerFocusWidth: 0");
+        } else {
+            btn.setBackground(Theme.bgElevated());
+            btn.setForeground(Theme.textPrimary());
+            btn.setFont(Theme.FONT_BODY);
+            btn.putClientProperty(FlatClientProperties.STYLE,
+                    "arc: 12; borderColor: " + Theme.toHex(Theme.borderSubtle())
+                            + "; hoverBackground: " + Theme.toHex(Theme.bgSurfaceAlt())
+                            + "; focusWidth: 0; innerFocusWidth: 0");
+        }
+        btn.setMargin(new Insets(8, 12, 8, 12));
+    }
+
+    private void refreshOptimizerDialogIfOpen() {
+        if (optimizerDialog == null || !optimizerDialog.isShowing()) {
+            return;
+        }
+        optimizerBodyHost.removeAll();
+        if (basketItems.isEmpty()) {
+            optimizerBodyHost.add(optimizerEmptyPanel, BorderLayout.CENTER);
+            optimizerBodyHost.revalidate();
+            optimizerBodyHost.repaint();
+            return;
+        }
+
+        optimizerBodyHost.add(optimizerContentPanel, BorderLayout.CENTER);
+
+        BasketResult active = lastComparisonReport != null
+                ? getActiveStrategyResult(lastComparisonReport)
+                : null;
+        java.util.Map<BasketItem, BasketResult.AllocatedLine> linesByItem = new java.util.LinkedHashMap<>();
+        if (active != null) {
+            for (BasketResult.AllocatedLine line : active.getAllLines()) {
+                linesByItem.put(line.getRequestedItem(), line);
+            }
+        }
+
+        optimizerItemsList.removeAll();
+        for (int i = 0; i < basketItems.size(); i++) {
+            if (i > 0) {
+                optimizerItemsList.add(Box.createVerticalStrut(8));
+            }
+            optimizerItemsList.add(buildBasketRowCard(i, basketItems.get(i), linesByItem.get(basketItems.get(i))));
+        }
+
+        if (active == null) {
+            summarySubtotalValue.setText("৳0");
+            summaryDeliveryValue.setText("৳0");
+            summarySavingsRow.setVisible(false);
+            summaryGrandTotalTitle.setText("Grand total");
+            summaryGrandTotalValue.setText("৳0");
+            optimizerWarningsLabel.setVisible(false);
+        } else {
+            summarySubtotalValue.setText(ProductGroupingHelper.formatBdt(active.getItemsTotal()));
+            summaryDeliveryValue.setText(ProductGroupingHelper.formatBdt(active.getDeliveryTotal()));
+
+            double savings = lastComparisonReport.getSavingsOverSingleStore();
+            if (Math.round(savings * 100.0) > 0) {
+                summarySavingsRow.setVisible(true);
+                summarySavingsValue.setText(ProductGroupingHelper.formatBdt(savings));
+            } else {
+                summarySavingsRow.setVisible(false);
+            }
+
+            summaryGrandTotalTitle.setText(String.format(
+                    Locale.ROOT,
+                    "Grand total (%d store%s)",
+                    active.getStoreCount(),
+                    active.getStoreCount() == 1 ? "" : "s"));
+            summaryGrandTotalValue.setText(ProductGroupingHelper.formatBdt(active.getGrandTotal()));
+
+            if (active.getWarnings().isEmpty()) {
+                optimizerWarningsLabel.setVisible(false);
+            } else {
+                optimizerWarningsLabel.setVisible(true);
+                optimizerWarningsLabel.setText(
+                        "<html>" + escapeHtml(String.join("\n", active.getWarnings())).replace("\n", "<br>") + "</html>");
+            }
+        }
+
+        optimizerBodyHost.revalidate();
+        optimizerBodyHost.repaint();
+    }
+
+    private JPanel buildBasketRowCard(int index, BasketItem item, BasketResult.AllocatedLine line) {
+        UiComponents.RoundedCardPanel card = UiComponents.roundedCardPanel(new BorderLayout(0, 8), 12, 10);
+        card.setCardColors(Theme.bgSurfaceAlt(), Theme.borderSubtle());
+        card.setAlignmentX(Component.LEFT_ALIGNMENT);
+        card.setMaximumSize(new Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
+
+        // Top row: optional 40x40 white-bg thumb + title/store + '×' remove button
+        JPanel topRow = new JPanel(new BorderLayout(10, 0));
+        topRow.setOpaque(false);
+
+        String imageUrl = line != null ? line.getChosenListing().getImageUrl() : "";
+        if (imageUrl != null && !imageUrl.isBlank()) {
+            UiComponents.RoundedImageBox thumbBox = new UiComponents.RoundedImageBox(40, 40);
+            thumbBox.setIcon(imageLoader.getThumbnail(imageUrl, 40,
+                    () -> thumbBox.setIcon(imageLoader.getThumbnail(imageUrl, 40, null))));
+            topRow.add(thumbBox, BorderLayout.WEST);
+        }
+
+        JPanel titleStack = new JPanel();
+        titleStack.setOpaque(false);
+        titleStack.setLayout(new BoxLayout(titleStack, BoxLayout.Y_AXIS));
+
+        JLabel itemName = new JLabel(item.getQuery() + " · " + item.getUnitQuantity().formatStandard());
+        itemName.setFont(Theme.FONT_BOLD);
+        itemName.setForeground(Theme.textPrimary());
+        itemName.setAlignmentX(Component.LEFT_ALIGNMENT);
+        titleStack.add(itemName);
+        titleStack.add(Box.createVerticalStrut(3));
+
+        if (line != null) {
+            UiComponents.StoreDotBadge storeBadge = new UiComponents.StoreDotBadge(
+                    line.getChosenListing().getStoreName());
+            storeBadge.setAlignmentX(Component.LEFT_ALIGNMENT);
+            titleStack.add(storeBadge);
+        } else {
+            JLabel statusLbl = new JLabel("Calculating or unavailable");
+            statusLbl.setFont(Theme.FONT_SUBTITLE);
+            statusLbl.setForeground(Theme.textMuted());
+            statusLbl.setAlignmentX(Component.LEFT_ALIGNMENT);
+            titleStack.add(statusLbl);
+        }
+
+        JButton removeBtn = Theme.secondaryButton("×");
+        removeBtn.setFont(Theme.FONT_TITLE);
+        removeBtn.setPreferredSize(new Dimension(38, 36));
+        removeBtn.setToolTipText("Remove item");
+        removeBtn.addActionListener(e -> onBasketItemRemoved(index));
+
+        topRow.add(titleStack, BorderLayout.CENTER);
+        topRow.add(removeBtn, BorderLayout.EAST);
+
+        // Controls row: QuantityStepper + line subtotal
+        JPanel controlsRow = new JPanel(new BorderLayout(8, 0));
+        controlsRow.setOpaque(false);
+        UiComponents.QuantityStepper stepper = new UiComponents.QuantityStepper(
+                item.getQuantityCount(), delta -> onBasketQuantityChanged(index, delta));
+
+        JLabel subtotalLabel = new JLabel(line != null
+                ? ProductGroupingHelper.formatBdt(line.getLineSubtotal())
+                : "—");
+        subtotalLabel.setFont(Theme.FONT_BOLD);
+        subtotalLabel.setForeground(Theme.textPrimary());
+        subtotalLabel.setHorizontalAlignment(SwingConstants.RIGHT);
+
+        controlsRow.add(stepper, BorderLayout.WEST);
+        controlsRow.add(subtotalLabel, BorderLayout.EAST);
+
+        // Expandable allocation detail
+        String detailText = line != null
+                ? String.format(Locale.ROOT, "Target: %s · %dx %s · %s @ %s",
+                item.getDesiredQuantity().formatStandard(),
+                line.getPacksToBuy(),
+                line.getChosenListing().getQuantity().formatStandard(),
+                line.getChosenListing().getProductName(),
+                ProductGroupingHelper.formatBdt(line.getChosenListing().getPriceBdt()))
+                : "Target: " + item.getDesiredQuantity().formatStandard()
+                + " · Tap Re-Calculate or unavailable in active stores";
+        JLabel detailLabel = new JLabel("<html>" + escapeHtml(detailText) + "</html>");
+        detailLabel.setFont(Theme.FONT_SUBTITLE);
+        detailLabel.setForeground(Theme.textMuted());
+
+        String expansionKey = item.getQuery().toLowerCase(Locale.ROOT)
+                + "|" + item.getUnitQuantity().formatStandard();
+        detailLabel.setVisible(expandedBasketKeys.contains(expansionKey));
+
+        JPanel centerWrap = new JPanel();
+        centerWrap.setOpaque(false);
+        centerWrap.setLayout(new BoxLayout(centerWrap, BoxLayout.Y_AXIS));
+        topRow.setAlignmentX(Component.LEFT_ALIGNMENT);
+        controlsRow.setAlignmentX(Component.LEFT_ALIGNMENT);
+        detailLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+        centerWrap.add(topRow);
+        centerWrap.add(Box.createVerticalStrut(6));
+        centerWrap.add(controlsRow);
+        centerWrap.add(Box.createVerticalStrut(4));
+        centerWrap.add(detailLabel);
+
+        card.add(centerWrap, BorderLayout.CENTER);
+        card.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        card.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mouseClicked(MouseEvent e) {
+                boolean expand = !expandedBasketKeys.contains(expansionKey);
+                if (expand) {
+                    expandedBasketKeys.add(expansionKey);
+                } else {
+                    expandedBasketKeys.remove(expansionKey);
+                }
+                detailLabel.setVisible(expand);
+                card.revalidate();
+                card.repaint();
+            }
+        });
+        return card;
+    }
+
+    private void shutdownResources() {
+        suggestionDebounceTimer.stop();
+        if (activeSearchFuture != null) {
+            activeSearchFuture.cancel(true);
+        }
+        if (activeFilterFuture != null) {
+            activeFilterFuture.cancel(true);
+        }
+        if (activeOptimizeFuture != null) {
+            activeOptimizeFuture.cancel(true);
+        }
+        searchExecutor.shutdownNow();
+        filterExecutor.shutdownNow();
+        optimizeExecutor.shutdownNow();
+    }
+
+    @Override
+    public void dispose() {
+        shutdownResources();
+        if (optimizerDialog != null && optimizerDialog.isShowing()) {
+            optimizerDialog.dispose();
+        }
+        super.dispose();
+    }
+
+    private static String clampText(String text, int maxChars) {
+        if (text == null) {
+            return "";
+        }
+        if (text.length() <= maxChars) {
+            return text;
+        }
+        return text.substring(0, maxChars - 1).trim() + "…";
+    }
+
+    private static String escapeHtml(String text) {
+        if (text == null) {
+            return "";
+        }
+        return text.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;");
+    }
+
+    private static final class LiveDotIndicator extends JPanel {
+        private static final long serialVersionUID = 1L;
+        private static final int SIZE = 6;
+
+        LiveDotIndicator() {
+            setOpaque(false);
+            Dimension d = new Dimension(SIZE, SIZE);
+            setPreferredSize(d);
+            setMinimumSize(d);
+            setMaximumSize(d);
+        }
+
+        @Override
+        protected void paintComponent(Graphics g) {
+            Graphics2D g2 = (Graphics2D) g.create();
+            try {
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g2.setColor(Theme.accent());
+                g2.fillOval(0, 0, SIZE, SIZE);
+            } finally {
+                g2.dispose();
+            }
+        }
     }
 }

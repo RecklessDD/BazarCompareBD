@@ -1,15 +1,13 @@
 package com.bazaarcompare.scraper;
 
+import com.bazaarcompare.exception.StoreBlockedException;
 import com.bazaarcompare.exception.UnitParseException;
-import com.bazaarcompare.model.NormalizedQuantity;
 import com.bazaarcompare.model.ProductListing;
 
 import java.net.URI;
-import java.net.URLEncoder;
 import java.net.http.HttpRequest;
-import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -22,18 +20,20 @@ import java.util.regex.Pattern;
  */
 public class ShwapnoScraper extends AbstractGroceryScraper {
 
-    private static final Pattern INLINE_TOLERANCE_PATTERN = Pattern.compile(
-            "(\\d+(?:\\.\\d+)?)\\s*\\(\\s*±\\s*\\)\\s*\\d+(?:\\.\\d+)?\\s*([a-zA-Z]+)");
-    private static final Pattern TOLERANCE_PATTERN = Pattern.compile(
-            "\\(\\s*(?:±|\\+-|\\+/-)[^)]*\\)|(?:±|\\+-|\\+/-)\\s*\\d+(?:\\.\\d+)?\\s*(?:%|gm|g|kg|ml|ltr|l|pcs|pc)?",
-            Pattern.CASE_INSENSITIVE);
+    private static final int PAGE_SIZE = 40;
+    private static final int MAX_RESULTS = 40;
+
+    private static final Pattern TRAILING_KG_PATTERN = Pattern.compile(".*\\bkg\\)?$");
+    private static final Pattern TRAILING_LTR_PATTERN = Pattern.compile(".*\\b(ltr|liter|litre)\\)?$");
+    private static final Pattern TRAILING_PC_PATTERN = Pattern.compile(".*\\b(pcs?|piece)\\)?$");
+    private static final Pattern EGG_WORD_PATTERN = Pattern.compile("\\b(?:egg|eggs|dim)\\b");
+    private static final Pattern CHA_WORD_PATTERN = Pattern.compile("\\bcha\\b");
+
     private static final Set<String> NOISE_TERMS = Set.of(
-            "chip", "chips", "cracker", "crackers", "biscuit", "biscuits", "cookie", "cookies",
-            "wafer", "wafers", "nachoz", "chocolate", "candy", "misri", "jelly", "monaka",
-            "soap", "shampoo", "shower gel", "hair oil", "hair growth", "toothpaste",
-            "strainer", "staner", "sausage", "noodle", "noodles", "car wash", "engine oil",
-            "3 in 1", "3in1", "premix", "milk shake", "milk drink", "zero sugar",
-            "sugar free", "substitute", "sachet", "combo"
+            "chip", "cracker", "cookie", "wafer", "nachoz", "chocolate", "candy", "misri",
+            "jelly", "monaka", "shampoo", "shower gel", "hair oil", "hair growth", "toothpaste",
+            "strainer", "staner", "sausage", "car wash", "engine oil",
+            "milk shake", "milk drink", "zero sugar", "sugar free", "substitute"
     );
 
     public ShwapnoScraper() {
@@ -42,17 +42,75 @@ public class ShwapnoScraper extends AbstractGroceryScraper {
 
     @Override
     protected String buildSearchUrl(String encodedQuery) {
-        return "https://www.shwapno.com/api/search?q=" + encodedQuery + "&pageNumber=1&requestType=0";
+        return buildApiSearchUrl(encodedQuery, 1);
+    }
+
+    private static String buildApiSearchUrl(String encodedQuery, int pageNumber) {
+        return "https://www.shwapno.com/api/search?q=" + encodedQuery
+                + "&pageNumber=" + pageNumber
+                + "&pageSize=" + PAGE_SIZE
+                + "&requestType=0";
+    }
+
+    private static String buildStorefrontSearchUrl(String query) {
+        return "https://www.shwapno.com/search?q=" + encodeUrlQuery(query);
+    }
+
+    @Override
+    public List<ProductListing> search(String query) throws StoreBlockedException {
+        int[] rawHitCount = new int[1];
+        String body1 = executeLiveRequest(buildLiveRequest(query, 1));
+        String storefrontUrl = buildStorefrontSearchUrl(query);
+        List<ProductListing> page1 = parsePage(query, body1, storefrontUrl, rawHitCount);
+        if (rawHitCount[0] < PAGE_SIZE
+                || page1.size() >= MAX_RESULTS
+                || Thread.currentThread().isInterrupted()) {
+            return page1;
+        }
+
+        try {
+            String body2 = executeLiveRequest(buildLiveRequest(query, 2));
+            List<ProductListing> page2 = parsePage(query, body2, storefrontUrl, new int[1]);
+            if (page2.isEmpty()) {
+                return page1;
+            }
+            List<ProductListing> merged = new ArrayList<>(Math.min(MAX_RESULTS, page1.size() + page2.size()));
+            Set<String> seen = new HashSet<>();
+            addUniqueListings(merged, seen, page1);
+            addUniqueListings(merged, seen, page2);
+            return merged;
+        } catch (StoreBlockedException e) {
+            if (Thread.currentThread().isInterrupted() || e.getCause() instanceof InterruptedException) {
+                throw e;
+            }
+            return page1;
+        }
+    }
+
+    private static void addUniqueListings(
+            List<ProductListing> out, Set<String> seen, List<ProductListing> source) {
+        for (ProductListing item : source) {
+            if (out.size() >= MAX_RESULTS) {
+                break;
+            }
+            String key = item.getProductName() + "|" + item.getQuantity().getRawText();
+            if (seen.add(key)) {
+                out.add(item);
+            }
+        }
     }
 
     @Override
     protected HttpRequest buildLiveRequest(String query) {
-        String encoded = URLEncoder.encode(query == null ? "" : query.trim(), StandardCharsets.UTF_8);
-        String searchUrl = buildSearchUrl(encoded);
+        return buildLiveRequest(query, 1);
+    }
+
+    private HttpRequest buildLiveRequest(String query, int pageNumber) {
+        String searchUrl = buildApiSearchUrl(encodeUrlQuery(query), pageNumber);
         return HttpRequest.newBuilder()
                 .uri(URI.create(searchUrl))
-                .timeout(Duration.ofSeconds(6))
-                .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
+                .timeout(DEFAULT_TIMEOUT)
+                .header("User-Agent", DEFAULT_USER_AGENT)
                 .header("Accept", "application/json")
                 .header("Accept-Language", "en-US,en;q=0.9")
                 .GET()
@@ -61,6 +119,11 @@ public class ShwapnoScraper extends AbstractGroceryScraper {
 
     @Override
     protected List<ProductListing> parseLiveResponse(String query, String body, String searchUrl) {
+        return parsePage(query, body, buildStorefrontSearchUrl(query), new int[1]);
+    }
+
+    private List<ProductListing> parsePage(
+            String query, String body, String storefrontSearchUrl, int[] rawHitCountOut) {
         List<ProductListing> results = new ArrayList<>();
         if (body == null || body.isBlank()) {
             return results;
@@ -70,18 +133,27 @@ public class ShwapnoScraper extends AbstractGroceryScraper {
             return results;
         }
 
-        for (String wrapperObj : extractJsonObjects(productsArray)) {
+        List<String> wrapperObjects = extractJsonObjects(productsArray);
+        rawHitCountOut[0] = wrapperObjects.size();
+
+        String qLower = query == null ? "" : LiveHtmlParser.normalizeSpaces(query.toLowerCase(Locale.ROOT));
+        String[] queryTokens = LiveHtmlParser.normalizeQueryTokens(query);
+
+        for (String wrapperObj : wrapperObjects) {
+            if (results.size() >= MAX_RESULTS) {
+                break;
+            }
             Map<String, String> wrapperFields = extractTopLevelFields(wrapperObj);
             String productJson = wrapperFields.get("product");
             Map<String, String> prod = (productJson != null && productJson.startsWith("{"))
                     ? extractTopLevelFields(productJson)
                     : wrapperFields;
 
-            String name = normalizeSpaces(prod.get("name"));
+            String name = LiveHtmlParser.normalizeSpaces(prod.get("name"));
             if (name == null || name.isBlank()) {
                 continue;
             }
-            if (!isRelevantGroceryMatch(query, name)) {
+            if (!isRelevantGroceryMatch(qLower, queryTokens, name)) {
                 continue;
             }
 
@@ -90,21 +162,26 @@ public class ShwapnoScraper extends AbstractGroceryScraper {
                 continue;
             }
 
-            String seName = normalizeSpaces(prod.get("seName"));
-            String apiUnit = normalizeSpaces(prod.get("unit"));
-            String unitText = resolveUnitText(name, apiUnit, seName);
-            if (unitText == null) {
-                continue;
-            }
+            String seName = LiveHtmlParser.normalizeSpaces(prod.get("seName"));
+            String apiUnit = LiveHtmlParser.normalizeSpaces(prod.get("unit"));
+            String unitSize = LiveHtmlParser.normalizeSpaces(prod.get("unitSize"));
+            String weight = LiveHtmlParser.normalizeSpaces(prod.get("weight"));
+            String unitText = resolveUnitText(name, apiUnit, unitSize, weight, seName);
 
             String stock = prod.get("stock");
-            boolean allowAddToCart = "true".equalsIgnoreCase(prod.get("allowAddToCart"));
-            boolean inStock = "InStock".equalsIgnoreCase(stock) && allowAddToCart;
+            String allowRaw = prod.get("allowAddToCart");
+            boolean stockOk = stock == null || "InStock".equalsIgnoreCase(stock) || "LowStock".equalsIgnoreCase(stock);
+            boolean allowOk = allowRaw == null || "true".equalsIgnoreCase(allowRaw);
+            boolean inStock = stockOk && allowOk;
 
-            String productUrl = (seName != null && !seName.isBlank())
-                    ? "https://www.shwapno.com/" + seName
-                    : searchUrl;
-            String imageUrl = extractImageUrl(prod.get("picture"));
+            String productUrl;
+            if (seName != null && !seName.isBlank()) {
+                String cleanSe = seName.startsWith("/") ? seName.substring(1) : seName;
+                productUrl = "https://www.shwapno.com/" + cleanSe;
+            } else {
+                productUrl = storefrontSearchUrl;
+            }
+            String imageUrl = extractImageUrl(prod);
 
             try {
                 results.add(new ProductListing(
@@ -119,36 +196,66 @@ public class ShwapnoScraper extends AbstractGroceryScraper {
             } catch (UnitParseException ignored) {
                 // Skip products without recognizable quantity units.
             }
-
-            if (results.size() >= 15) {
-                break;
-            }
         }
         return results;
     }
 
-    private static String extractImageUrl(String pictureObjJson) {
-        if (pictureObjJson == null || !pictureObjJson.startsWith("{")) {
-            return "";
+    private static String extractImageUrl(Map<String, String> prod) {
+        String fromPicture = extractImageFromValue(prod.get("picture"));
+        if (fromPicture != null) {
+            return normalizeShwapnoImageUrl(fromPicture);
         }
-        Map<String, String> pictureFields = extractTopLevelFields(pictureObjJson);
-        for (String variantKey : List.of("smallDeviceUrl", "largeDeviceUrl")) {
-            String variantJson = pictureFields.get(variantKey);
-            if (variantJson != null && variantJson.startsWith("{")) {
-                Map<String, String> variantFields = extractTopLevelFields(variantJson);
-                String url = variantFields.get("imageUrl");
-                if (url != null && !url.isBlank()) {
-                    return url.trim();
-                }
-            }
-        }
-        for (String directKey : List.of("imageUrl", "fullSizeImageUrl")) {
-            String url = pictureFields.get(directKey);
-            if (url != null && !url.isBlank()) {
-                return url.trim();
+        for (String key : List.of("pictures", "imageUrls", "defaultPictureModel", "imageUrl", "thumbUrl", "fullSizeImageUrl")) {
+            String candidate = extractImageFromValue(prod.get(key));
+            if (candidate != null) {
+                return normalizeShwapnoImageUrl(candidate);
             }
         }
         return "";
+    }
+
+    private static String extractImageFromValue(String rawValue) {
+        if (rawValue == null || rawValue.isBlank()) {
+            return null;
+        }
+        String trimmed = rawValue.trim();
+        if (trimmed.startsWith("[")) {
+            int i = skipWhitespace(trimmed, 1);
+            if (i < trimmed.length() && trimmed.charAt(i) == '"') {
+                String first = readJsonString(trimmed, i, new int[1]);
+                return first.isBlank() ? null : first.trim();
+            }
+            if (i < trimmed.length() && trimmed.charAt(i) == '{') {
+                int end = findMatchingBracket(trimmed, i, '{', '}');
+                if (end > i) {
+                    return extractImageFromValue(trimmed.substring(i, end + 1));
+                }
+            }
+            return null;
+        }
+        if (trimmed.startsWith("{")) {
+            Map<String, String> pictureFields = extractTopLevelFields(trimmed);
+            for (String key : List.of(
+                    "smallDeviceUrl", "largeDeviceUrl", "imageUrl", "fullSizeImageUrl", "thumbUrl", "url")) {
+                String nested = extractImageFromValue(pictureFields.get(key));
+                if (nested != null) {
+                    return nested;
+                }
+            }
+            return null;
+        }
+        return trimmed;
+    }
+
+    private static String normalizeShwapnoImageUrl(String raw) {
+        String trimmed = raw.trim();
+        if (trimmed.startsWith("//")) {
+            return "https:" + trimmed;
+        }
+        if (trimmed.startsWith("/")) {
+            return "https://www.shwapno.com" + trimmed;
+        }
+        return trimmed;
     }
 
     private static double extractPriceValue(String priceObjJson) {
@@ -173,73 +280,80 @@ public class ShwapnoScraper extends AbstractGroceryScraper {
         return parsePositiveDouble(priceObjJson);
     }
 
-    private static String resolveUnitText(String name, String apiUnit, String seName) {
-        String cleaned = cleanTolerance(name);
-        if (hasParseableUnit(cleaned)) {
+    private static String resolveUnitText(
+            String name, String apiUnit, String unitSize, String weight, String seName) {
+        String cleaned = LiveHtmlParser.stripToleranceMarkers(name);
+        if (LiveHtmlParser.hasParseableUnit(cleaned)) {
             return cleaned;
         }
 
-        if (apiUnit != null) {
-            String unitLower = apiUnit.trim().toLowerCase(Locale.ROOT);
-            if ("kg".equals(unitLower)) {
-                return "1 kg";
+        if (unitSize != null && LiveHtmlParser.hasParseableUnit(unitSize)) {
+            return unitSize;
+        }
+        if (weight != null && LiveHtmlParser.hasParseableUnit(weight)) {
+            return weight;
+        }
+
+        if (apiUnit != null && !apiUnit.isBlank()) {
+            if (LiveHtmlParser.hasParseableUnit(apiUnit)) {
+                return apiUnit;
             }
-            if ("ltr".equals(unitLower) || "liter".equals(unitLower) || "litre".equals(unitLower) || "l".equals(unitLower)) {
-                return "1 L";
+            String mappedApiUnit = mapStandaloneUnit(apiUnit);
+            if (mappedApiUnit != null) {
+                return mappedApiUnit;
             }
         }
 
         String nameLower = cleaned.toLowerCase(Locale.ROOT);
-        if (nameLower.matches(".*\\bkg\\)?$")) {
+        if (TRAILING_KG_PATTERN.matcher(nameLower).matches()) {
             return "1 kg";
         }
-        if (nameLower.matches(".*\\b(ltr|liter|litre)\\)?$")) {
+        if (TRAILING_LTR_PATTERN.matcher(nameLower).matches()) {
             return "1 L";
         }
-
-        String seLower = seName == null ? "" : seName.toLowerCase(Locale.ROOT);
-        if (apiUnit != null && ("piece".equalsIgnoreCase(apiUnit) || "pcs".equalsIgnoreCase(apiUnit))
-                && (nameLower.contains("loose") || seLower.contains("loose") || seLower.endsWith("-per-pcs"))) {
+        if (TRAILING_PC_PATTERN.matcher(nameLower).matches()) {
             return "1 pc";
         }
 
+        String seLower = seName == null ? "" : seName.toLowerCase(Locale.ROOT);
         if (seLower.endsWith("-per-kg") || seLower.endsWith("-kg")) {
             return "1 kg";
         }
         if (seLower.endsWith("-per-ltr") || seLower.endsWith("-ltr") || seLower.endsWith("-liter")) {
             return "1 L";
         }
-        if (seLower.endsWith("-per-pcs")) {
+        if (seLower.endsWith("-per-pcs") || seLower.endsWith("-pcs")) {
             return "1 pc";
         }
-        return null;
+        if (seLower.endsWith("-pack")) {
+            return "1 pack";
+        }
+
+        return nameLower.contains("pack") ? "1 pack" : "1 pc";
     }
 
-    private static String cleanTolerance(String text) {
-        if (text == null) {
-            return "";
-        }
-        String merged = INLINE_TOLERANCE_PATTERN.matcher(text).replaceAll("$1 $2");
-        return TOLERANCE_PATTERN.matcher(merged).replaceAll(" ").replaceAll("\\s+", " ").trim();
+    private static String mapStandaloneUnit(String raw) {
+        String unitLower = raw.trim().toLowerCase(Locale.ROOT);
+        return switch (unitLower) {
+            case "kg", "per kg" -> "1 kg";
+            case "ltr", "liter", "litre", "l", "per ltr", "per liter" -> "1 L";
+            case "piece", "pieces", "pc", "pcs", "each", "ea" -> "1 pc";
+            case "pack", "packs", "pkt", "packet", "combo" -> "1 pack";
+            case "bottle", "bottles" -> "1 bottle";
+            case "jar", "jars" -> "1 jar";
+            case "box", "boxes" -> "1 box";
+            case "tray", "trays" -> "1 tray";
+            case "pair", "pairs" -> "1 pair";
+            case "dozen", "doz" -> "1 dozen";
+            case "hali" -> "1 hali";
+            default -> null;
+        };
     }
 
-    private static boolean hasParseableUnit(String text) {
-        if (text == null || text.isBlank()) {
-            return false;
-        }
-        try {
-            NormalizedQuantity.parse(text);
+    private static boolean isRelevantGroceryMatch(String qLower, String[] queryTokens, String productName) {
+        if (qLower.isEmpty()) {
             return true;
-        } catch (UnitParseException e) {
-            return false;
         }
-    }
-
-    private static boolean isRelevantGroceryMatch(String query, String productName) {
-        if (query == null || query.isBlank()) {
-            return true;
-        }
-        String qLower = query.toLowerCase(Locale.ROOT).trim();
         String nameLower = productName.toLowerCase(Locale.ROOT);
 
         for (String noise : NOISE_TERMS) {
@@ -248,7 +362,7 @@ public class ShwapnoScraper extends AbstractGroceryScraper {
             }
         }
         if (qLower.contains("chicken") && !qLower.contains("egg") && !qLower.contains("dim")
-                && (nameLower.contains("egg") || nameLower.contains("eggs"))) {
+                && EGG_WORD_PATTERN.matcher(nameLower).find()) {
             return false;
         }
         if (qLower.contains("egg") && !qLower.contains("quail") && nameLower.contains("quail")) {
@@ -265,9 +379,8 @@ public class ShwapnoScraper extends AbstractGroceryScraper {
             return false;
         }
 
-        String[] tokens = qLower.split("\\s+");
-        for (String token : tokens) {
-            if (!matchesTokenWithSynonyms(token, nameLower)) {
+        for (String token : queryTokens) {
+            if (!token.isEmpty() && !matchesTokenWithSynonyms(token, nameLower)) {
                 return false;
             }
         }
@@ -275,33 +388,37 @@ public class ShwapnoScraper extends AbstractGroceryScraper {
     }
 
     private static boolean matchesTokenWithSynonyms(String token, String hay) {
+        if ("egg".equals(token) || "eggs".equals(token) || "dim".equals(token)) {
+            return EGG_WORD_PATTERN.matcher(hay).find() || hay.contains("ডিম");
+        }
         if (hay.contains(token)) {
             return true;
         }
         return switch (token) {
-            case "miniket" -> hay.contains("minicate") || hay.contains("minikate");
-            case "mosur" -> hay.contains("moshur") || hay.contains("moshor")
-                    || hay.contains("masoor") || hay.contains("red lentil");
-            case "dal" -> hay.contains("daal") || hay.contains("lentil");
-            case "soyabean" -> hay.contains("soybean");
-            case "onion" -> hay.contains("peyaj") || hay.contains("piyaj");
-            case "potato" -> hay.contains("alu");
-            case "egg", "eggs" -> hay.contains("egg") || hay.contains("dim");
-            case "sugar" -> hay.contains("chini");
-            case "salt" -> hay.contains("lobon");
-            case "atta" -> hay.contains("flour");
-            case "milk" -> hay.contains("dudh");
-            case "chicken" -> hay.contains("murgi");
-            case "tea" -> hay.contains("cha");
+            case "miniket", "minicate", "minikate" ->
+                    hay.contains("miniket") || hay.contains("minicate") || hay.contains("minikate");
+            case "rice", "chal" -> hay.contains("rice") || hay.contains("chal") || hay.contains("চাল");
+            case "oil", "tel" -> hay.contains("oil") || hay.contains("tel") || hay.contains("তেল");
+            case "mosur", "moshur", "moshor", "masoor", "mushur", "lentil", "lentils" ->
+                    hay.contains("mosur") || hay.contains("moshur") || hay.contains("moshor")
+                            || hay.contains("masoor") || hay.contains("mushur") || hay.contains("lentil")
+                            || hay.contains("মসুর");
+            case "dal", "daal" -> hay.contains("dal") || hay.contains("daal")
+                    || hay.contains("lentil") || hay.contains("ডাল");
+            case "soyabean", "soybean" -> hay.contains("soyabean") || hay.contains("soybean") || hay.contains("সয়াবিন");
+            case "onion", "peyaj", "piyaj" ->
+                    hay.contains("onion") || hay.contains("peyaj") || hay.contains("piyaj") || hay.contains("পেঁয়াজ");
+            case "potato", "alu" -> hay.contains("potato") || hay.contains("alu") || hay.contains("আলু");
+            case "sugar", "chini" -> hay.contains("sugar") || hay.contains("chini") || hay.contains("চিনি");
+            case "salt", "lobon" -> hay.contains("salt") || hay.contains("lobon") || hay.contains("লবণ");
+            case "atta", "flour", "maida", "moyda" ->
+                    hay.contains("atta") || hay.contains("flour") || hay.contains("maida")
+                            || hay.contains("moyda") || hay.contains("আটা") || hay.contains("ময়দা");
+            case "milk", "dudh" -> hay.contains("milk") || hay.contains("dudh") || hay.contains("দুধ");
+            case "chicken", "murgi" -> hay.contains("chicken") || hay.contains("murgi") || hay.contains("মুরগি");
+            case "tea", "cha" -> hay.contains("tea") || CHA_WORD_PATTERN.matcher(hay).find() || hay.contains("চা");
             default -> false;
         };
-    }
-
-    private static String normalizeSpaces(String text) {
-        if (text == null) {
-            return null;
-        }
-        return text.replace('\u00A0', ' ').replaceAll("\\s+", " ").trim();
     }
 
     private static double parsePositiveDouble(String raw) {

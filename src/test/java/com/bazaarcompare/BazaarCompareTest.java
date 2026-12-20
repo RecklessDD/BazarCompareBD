@@ -19,6 +19,7 @@ import com.bazaarcompare.scraper.PandamartScraper;
 import com.bazaarcompare.scraper.ShwapnoScraper;
 import com.bazaarcompare.service.ComparisonEngine;
 import com.bazaarcompare.ui.BazaarCompareFrame;
+import com.bazaarcompare.ui.ProductGroupingHelper;
 import com.bazaarcompare.ui.ProductImageLoader;
 import com.bazaarcompare.ui.Theme;
 import com.bazaarcompare.ui.UiComponents;
@@ -46,6 +47,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
@@ -75,6 +79,11 @@ public class BazaarCompareTest {
         testProductImageLoaderPersistentDiskCache();
         testSearchClock12hFormatting();
         testDarkThemeAndUiComponents();
+        testBasketItemQuantityScaling();
+        testBengaliFractionalAndStandaloneUnitParsing();
+        testProgressiveSearchStreaming();
+        testProductGroupingAndShelfClustering();
+        testProductImageLoaderMultiSizeAndRedirect();
         System.out.println("ALL BAZAARCOMPARE TESTS PASSED.");
     }
 
@@ -857,12 +866,31 @@ public class BazaarCompareTest {
     }
 
     private static void testDarkThemeAndUiComponents() {
-        assert Theme.BG_CANVAS.equals(new Color(0x0F, 0x17, 0x2A));
-        assert Theme.BG_CARD.equals(new Color(0x1E, 0x29, 0x3B));
-        assert Theme.BORDER_SUBTLE.equals(new Color(0x33, 0x41, 0x55));
-        assert Theme.TEXT_PRIMARY.equals(new Color(0xF8, 0xFA, 0xFC));
-        assert Theme.TEXT_MUTED.equals(new Color(0x94, 0xA3, 0xB8));
-        assert Theme.EMERALD.equals(new Color(0x10, 0xB9, 0x81));
+        Theme.applyTheme(false);
+        assert !Theme.isDarkMode();
+        assert Theme.bgCanvas().equals(Theme.LIGHT_BG_CANVAS);
+        assert Theme.bgElevated().equals(Theme.LIGHT_BG_ELEVATED);
+        assert Theme.textPrimary().equals(Theme.LIGHT_TEXT_PRIMARY);
+        assert Theme.accent().equals(Theme.LIGHT_ACCENT);
+        assert Theme.PRODUCT_IMAGE_BG.equals(Color.WHITE);
+
+        Theme.applyTheme(true);
+        assert Theme.isDarkMode();
+        assert Theme.BG_CANVAS.equals(new Color(0x00, 0x00, 0x00));
+        assert Theme.BG_CARD.equals(new Color(0x0F, 0x0F, 0x0F));
+        assert Theme.BG_SURFACE_ALT.equals(new Color(0x1A, 0x1A, 0x1A));
+        assert Theme.BORDER_SUBTLE.equals(new Color(0x26, 0x26, 0x26));
+        assert Theme.TEXT_PRIMARY.equals(new Color(0xF1, 0xF1, 0xF1));
+        assert Theme.TEXT_MUTED.equals(new Color(0xAA, 0xAA, 0xAA));
+        assert Theme.EMERALD.equals(new Color(0x34, 0xD3, 0x99));
+        assert Theme.PRODUCT_IMAGE_BG.equals(Color.WHITE);
+
+        assert Theme.storeDotColor("Chaldal").equals(Theme.STORE_CHALDAL_DARK);
+        assert Theme.storeDotColor("Shwapno").equals(Theme.STORE_SHWAPNO_DOT);
+        assert Theme.storeDotColor("Pandamart").equals(Theme.STORE_PANDAMART_DOT);
+        assert Theme.storeDotColor("Meena Bazar").equals(Theme.STORE_MEENA_DOT);
+        assert Theme.storeDotColor("Agora").equals(Theme.STORE_AGORA_DOT);
+        assert Theme.createAppIconImages().size() == 3;
 
         assert Theme.storePillBg("Chaldal").equals(Theme.STORE_CHALDAL_BG);
         assert Theme.storePillFg("Chaldal").equals(Theme.STORE_CHALDAL_FG);
@@ -873,6 +901,28 @@ public class BazaarCompareTest {
 
         UiComponents.RoundedCardPanel card = UiComponents.roundedCardPanel();
         assert !card.isOpaque();
+
+        UiComponents.StoreDotBadge dotBadge = new UiComponents.StoreDotBadge("Shwapno");
+        dotBadge.setStore("Agora");
+        dotBadge.refreshTheme();
+
+        UiComponents.RoundedImageBox imgBox = new UiComponents.RoundedImageBox(132, 132);
+        imgBox.enableAddButton(e -> {});
+        assert imgBox.getAddButton() != null;
+
+        UiComponents.FilterChipButton chip = new UiComponents.FilterChipButton("Chaldal");
+        chip.setSelectedChip(true);
+        assert chip.isSelectedChip();
+
+        AtomicInteger deltaSum = new AtomicInteger(0);
+        UiComponents.QuantityStepper stepper = new UiComponents.QuantityStepper(2, deltaSum::addAndGet);
+        assert stepper.getQuantity() == 2;
+        stepper.getPlusButton().doClick();
+        stepper.getMinusButton().doClick();
+        assert deltaSum.get() == 0;
+
+        assert UiComponents.SkeletonCard.listCard() != null;
+        assert UiComponents.SkeletonCard.gridTile() != null;
 
         UiComponents.KpiCard kpi = new UiComponents.KpiCard("Lowest Unit Rate", "৳95.00/kg", "Shwapno");
         kpi.update("৳92.00/kg", Theme.EMERALD, "Chaldal");
@@ -900,6 +950,173 @@ public class BazaarCompareTest {
         JButton btn = (JButton) ((javax.swing.JPanel) editorComp).getComponent(0);
         btn.doClick();
         assert clickedRow.get() == 1 : "Expected ActionButtonEditor callback row=1, got " + clickedRow.get();
+    }
+
+    private static void testBasketItemQuantityScaling() throws UnitParseException {
+        NormalizedQuantity unit500g = NormalizedQuantity.parse("500 gm");
+        BasketItem single = new BasketItem("Mosur Dal", unit500g);
+        assert single.getQuantityCount() == 1;
+        assert Math.abs(single.getUnitQuantity().getBaseAmount() - 500.0) < EPS;
+        assert Math.abs(single.getDesiredQuantity().getBaseAmount() - 500.0) < EPS;
+
+        BasketItem triple = single.withQuantityCount(3);
+        assert triple.getQuantityCount() == 3;
+        assert Math.abs(triple.getUnitQuantity().getBaseAmount() - 500.0) < EPS;
+        assert Math.abs(triple.getDesiredQuantity().getBaseAmount() - 1500.0) < EPS;
+
+        BasketItem twoLiters = new BasketItem("Soyabean Oil", NormalizedQuantity.parse("1 L"), 2);
+        assert twoLiters.getQuantityCount() == 2;
+        assert Math.abs(twoLiters.getDesiredQuantity().getBaseAmount() - 2000.0) < EPS;
+    }
+
+    private static void testBengaliFractionalAndStandaloneUnitParsing() throws UnitParseException {
+        NormalizedQuantity bnGrams = NormalizedQuantity.parse("৫০০ গ্রাম");
+        assert bnGrams.getUnitType() == UnitType.GRAM;
+        assert Math.abs(bnGrams.getBaseAmount() - 500.0) < EPS;
+
+        NormalizedQuantity bnKg = NormalizedQuantity.parse("২ কেজি");
+        assert bnKg.getUnitType() == UnitType.KILOGRAM;
+        assert Math.abs(bnKg.getBaseAmount() - 2000.0) < EPS;
+
+        NormalizedQuantity bnLitre = NormalizedQuantity.parse("১ লিটার");
+        assert bnLitre.getUnitType() == UnitType.LITER;
+        assert Math.abs(bnLitre.getBaseAmount() - 1000.0) < EPS;
+
+        NormalizedQuantity bnDozen = NormalizedQuantity.parse("১ ডজন");
+        assert bnDozen.getUnitType() == UnitType.DOZEN;
+        assert Math.abs(bnDozen.getBaseAmount() - 12.0) < EPS;
+
+        NormalizedQuantity halfKg = NormalizedQuantity.parse("1/2 kg");
+        assert halfKg.getUnitType() == UnitType.KILOGRAM;
+        assert Math.abs(halfKg.getBaseAmount() - 500.0) < EPS;
+
+        NormalizedQuantity dotHalfKg = NormalizedQuantity.parse(".5 kg");
+        assert dotHalfKg.getUnitType() == UnitType.KILOGRAM;
+        assert Math.abs(dotHalfKg.getBaseAmount() - 500.0) < EPS;
+
+        NormalizedQuantity commaGrams = NormalizedQuantity.parse("1,000 gm");
+        assert commaGrams.getUnitType() == UnitType.GRAM;
+        assert Math.abs(commaGrams.getBaseAmount() - 1000.0) < EPS;
+
+        NormalizedQuantity standalonePack = NormalizedQuantity.parse("pack");
+        assert standalonePack.getUnitType() == UnitType.PIECE;
+        assert Math.abs(standalonePack.getBaseAmount() - 1.0) < EPS;
+
+        NormalizedQuantity weightOverCount = NormalizedQuantity.parse("2 Jar Combo 500 gm");
+        assert weightOverCount.getUnitType() == UnitType.GRAM;
+        assert Math.abs(weightOverCount.getBaseAmount() - 500.0) < EPS;
+    }
+
+    private static void testProgressiveSearchStreaming() throws Exception {
+        GroceryScraper fastStore = new StubScraper("FastMart", 40.0, 1000.0, List.of(
+                new ProductListing("FastMart", "Miniket Rice 5 kg", "rice", "৳ 380", "5 kg", true, "", "")
+        ));
+        GroceryScraper slowStore = new StubScraper("SlowMart", 50.0, 1000.0, List.of(
+                new ProductListing("SlowMart", "Miniket Rice 5 kg", "rice", "৳ 360", "5 kg", true, "", "")
+        )) {
+            @Override
+            public List<ProductListing> search(String query) throws StoreBlockedException {
+                try {
+                    Thread.sleep(60);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return super.search(query);
+            }
+        };
+
+        ComparisonEngine engine = new ComparisonEngine(List.of(fastStore, slowStore));
+        List<ComparisonEngine.SearchReport> snapshots = new CopyOnWriteArrayList<>();
+        ComparisonEngine.SearchReport finalReport = engine.searchAcrossStoresProgressive(
+                "Miniket Rice", snapshots::add);
+
+        assert !snapshots.isEmpty() : "Expected progressive search callbacks";
+        assert snapshots.stream().anyMatch(r -> !r.isComplete() && r.getCompletedStores() == 1 && r.getTotalStores() == 2)
+                : "Expected intermediate partial snapshot before SlowMart finished";
+        assert finalReport.isComplete();
+        assert finalReport.getCompletedStores() == 2;
+        assert finalReport.getTotalStores() == 2;
+        assert finalReport.getListings().size() == 2;
+        assert "SlowMart".equals(finalReport.getListings().get(0).getStoreName());
+    }
+
+    private static void testProductGroupingAndShelfClustering() throws UnitParseException {
+        List<ProductListing> listings = List.of(
+                new ProductListing("Chaldal", "ACI Pure Miniket Rice (5 kg)", "rice", "৳ 400", "5 kg", true, "", "https://img/1.png"),
+                new ProductListing("Shwapno", "ACI Pure Miniket Rice 5 kg", "rice", "৳ 375", "5 kg", true, "", ""),
+                new ProductListing("Agora", "ACI Pure Miniket Rice 5 kg", "rice", "৳ 350", "5 kg", false, "", ""),
+                new ProductListing("Chaldal", "Pran Chinigura Aromatic Rice 1 kg", "rice", "৳ 160", "1 kg", true, "", ""),
+                new ProductListing("Shwapno", "Fresh Chinigura Rice 1 kg", "rice", "৳ 170", "1 kg", true, "", "")
+        );
+
+        List<ProductGroupingHelper.ProductGroup> groups = ProductGroupingHelper.groupListings(listings);
+        assert groups.size() == 3 : "Expected 3 conservative groups, got " + groups.size();
+        ProductGroupingHelper.ProductGroup aciGroup = groups.get(0);
+        assert aciGroup.getRows().size() == 3;
+        assert "Shwapno".equals(aciGroup.getRows().get(0).getStoreName());
+        assert aciGroup.getRows().get(0).isCheapestRow();
+        assert !aciGroup.getRows().get(1).isCheapestRow();
+        assert !aciGroup.getRows().get(2).isInStock();
+        assert "https://img/1.png".equals(aciGroup.getThumbnailUrl());
+
+        List<ProductGroupingHelper.ProductShelf> shelves = ProductGroupingHelper.groupIntoShelves(listings, "Rice");
+        assert shelves.size() >= 2 : "Expected distinct Miniket vs Chinigura shelves, got " + shelves.size();
+        for (ProductGroupingHelper.ProductShelf shelf : shelves) {
+            long cheapestCount = shelf.getTiles().stream()
+                    .filter(ProductGroupingHelper.ProductShelfTile::isCheapestInShelf)
+                    .count();
+            assert cheapestCount == 1 : "Expected exactly 1 cheapest tile per in-stock shelf";
+            assert shelf.getTiles().get(0).isCheapestInShelf();
+        }
+    }
+
+    private static void testProductImageLoaderMultiSizeAndRedirect() throws Exception {
+        BufferedImage sampleImg = new BufferedImage(40, 40, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = sampleImg.createGraphics();
+        g.setColor(new Color(4, 120, 87));
+        g.fillRect(0, 0, 40, 40);
+        g.dispose();
+        ByteArrayOutputStream pngOut = new ByteArrayOutputStream();
+        assert ImageIO.write(sampleImg, "png", pngOut);
+        byte[] pngBytes = pngOut.toByteArray();
+
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/redir.png", exchange -> {
+            exchange.getResponseHeaders().set("Location", "/final.png");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        server.createContext("/final.png", exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "image/png");
+            exchange.sendResponseHeaders(200, pngBytes.length);
+            exchange.getResponseBody().write(pngBytes);
+            exchange.close();
+        });
+        server.start();
+
+        Path tempCacheDir = Files.createTempDirectory("bazaar-img-multisize-test-");
+        try {
+            ProductImageLoader loader = new ProductImageLoader(tempCacheDir);
+            String redirUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/redir.png";
+
+            ImageIcon large = loader.loadBlockingForTest(redirUrl, 132);
+            assert large != null && large != loader.getPlaceholderIcon(132);
+            assert large.getIconWidth() == 132;
+            assert large.getIconHeight() == 132;
+
+            CountDownLatch latch = new CountDownLatch(1);
+            ImageIcon initial = loader.getThumbnail(redirUrl, 56, latch::countDown);
+            assert initial != null;
+            if (initial == loader.getPlaceholderIcon(56)) {
+                assert latch.await(3, TimeUnit.SECONDS) : "Expected async 56px thumbnail callback";
+            }
+            ImageIcon cached56 = loader.getThumbnail(redirUrl, 56, null);
+            assert cached56 != loader.getPlaceholderIcon(56);
+            assert cached56.getIconWidth() == 56;
+        } finally {
+            server.stop(0);
+            deleteRecursively(tempCacheDir);
+        }
     }
 
     private static void deleteRecursively(Path root) throws IOException {
