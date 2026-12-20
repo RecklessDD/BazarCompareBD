@@ -45,6 +45,8 @@ import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.awt.event.MouseWheelEvent;
+import java.awt.event.MouseWheelListener;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.time.LocalTime;
@@ -339,6 +341,7 @@ public final class BazaarCompareFrame extends JFrame {
         resultsScrollPane.getVerticalScrollBar().setUnitIncrement(16);
         resultsScrollPane.setOpaque(false);
         resultsScrollPane.getViewport().setOpaque(true);
+        installSmoothVerticalScroll(resultsScrollPane);
 
         rootPanel.add(resultsScrollPane, BorderLayout.CENTER);
     }
@@ -1157,6 +1160,7 @@ public final class BazaarCompareFrame extends JFrame {
         hScroll.getHorizontalScrollBar().setUnitIncrement(24);
         hScroll.setOpaque(false);
         hScroll.getViewport().setOpaque(false);
+        installShelfWheelForwarding(hScroll, resultsScrollPane);
 
         shelfPanel.add(hScroll, BorderLayout.CENTER);
         return shelfPanel;
@@ -1560,6 +1564,7 @@ public final class BazaarCompareFrame extends JFrame {
         optimizerItemsScroll.getVerticalScrollBar().setUnitIncrement(16);
         optimizerItemsScroll.setOpaque(false);
         optimizerItemsScroll.getViewport().setOpaque(false);
+        installSmoothVerticalScroll(optimizerItemsScroll);
         content.add(optimizerItemsScroll, BorderLayout.CENTER);
 
         JPanel footer = new JPanel();
@@ -1984,5 +1989,54 @@ public final class BazaarCompareFrame extends JFrame {
                 g2.dispose();
             }
         }
+    }
+
+    private static void installSmoothVerticalScroll(JScrollPane scrollPane) {
+        for (MouseWheelListener existing : scrollPane.getMouseWheelListeners()) {
+            scrollPane.removeMouseWheelListener(existing);
+        }
+        final double[] remainder = {0.0};
+        scrollPane.addMouseWheelListener(e -> {
+            double rot = e.getPreciseWheelRotation();
+            if (rot == 0.0) {
+                return;
+            }
+            double pixels = rot * 48.0 + remainder[0];
+            int delta = (int) pixels;
+            remainder[0] = pixels - delta;
+            if (delta != 0) {
+                javax.swing.JScrollBar bar = scrollPane.getVerticalScrollBar();
+                int next = Math.max(bar.getMinimum(), Math.min(bar.getMaximum() - bar.getVisibleAmount(), bar.getValue() + delta));
+                bar.setValue(next);
+            }
+            e.consume();
+        });
+    }
+
+    private static void installShelfWheelForwarding(JScrollPane hScroll, JScrollPane parentVerticalScroll) {
+        for (MouseWheelListener existing : hScroll.getMouseWheelListeners()) {
+            hScroll.removeMouseWheelListener(existing);
+        }
+        final double[] hRemainder = {0.0};
+        hScroll.addMouseWheelListener(e -> {
+            if (e.isShiftDown()) {
+                double rot = e.getPreciseWheelRotation();
+                if (rot == 0.0) {
+                    return;
+                }
+                double pixels = rot * 56.0 + hRemainder[0];
+                int delta = (int) pixels;
+                hRemainder[0] = pixels - delta;
+                if (delta != 0) {
+                    javax.swing.JScrollBar bar = hScroll.getHorizontalScrollBar();
+                    int next = Math.max(bar.getMinimum(), Math.min(bar.getMaximum() - bar.getVisibleAmount(), bar.getValue() + delta));
+                    bar.setValue(next);
+                }
+                e.consume();
+                return;
+            }
+            parentVerticalScroll.dispatchEvent(javax.swing.SwingUtilities.convertMouseEvent(hScroll, e, parentVerticalScroll));
+            e.consume();
+        });
     }
 }
