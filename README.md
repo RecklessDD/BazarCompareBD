@@ -1,88 +1,128 @@
+<div align="center">
+
 # BazaarCompare BD
 
-Local Online Grocery Price & Basket Optimizer — a modern dark-slate Java Swing + FlatLaf desktop application (`FlatDarkLaf`, pure JDK 17+/25 + `lib/flatlaf-3.8.jar`) built around OOP principles for CSE 215.
+**Real-time grocery price comparison and smart basket optimization across Bangladesh's top online supermarkets.**
 
-## Features
-- **5 Live Bangladeshi Grocery Scrapers**:
-  - Parallel `HttpClient` scraping across Chaldal, Shwapno, Pandamart (foodpanda), Meena Bazar, and Agora with anti-bot/Cloudflare/HTTP error detection (`StoreBlockedException`), per-basket store block caching, and distinct `LIVE`, `NOT_FOUND`, and `BLOCKED` statuses.
-- **Unit & Currency Normalization**:
-  - Parses `500 gm`, `1.5 Kg`, `2 x 500 ml`, `60*8g`, `1 Ltr`, `1 hali` (4 pcs), `1 dozen` (12 pcs), per-piece egg annotations (`65g/pc 12pcs`), and tolerance strings (`± 50 gm 5 kg`, `14(±)1gm`, `± 1 kg`).
-  - Parses local currency formats (`৳ 85`, `Tk. 1,250.50`, `BDT 720`, `৳82/-`) into comparable normalized unit prices (`৳/kg`, `৳/L`, `৳/pc`).
-- **Strategy-Pattern Basket Optimizer**:
-  - `SingleStoreStrategy`: Cheapest single-store checkout respecting stock availability and free-delivery thresholds.
-  - `SplitBasketStrategy`: Exact subset optimizer balancing per-item savings against multiple delivery fees.
-- **Modern Dark-Slate 2-Column Dashboard (`FlatDarkLaf`)**:
-  - **Top Bar**: Search input with FlatLaf placeholder, store filter (`All` or individual store), editable **Filter by Quantity** presets (`250 gm`, `500 gm`, `1 kg`, `5 kg`, `1 L`, `1 hali`, `1 dozen`, or custom `NormalizedQuantity`), pill buttons (`Search`, `Reset`, `Clear Cache`, `Live / Snapshot` session replay toggle), live 12-hour clock (`hh:mm:ss a`), and `image_cache/: N imgs` indicator.
-  - **Left Column (70%)**: 3-card KPI strip (`Lowest Unit Rate`, `Top Value Store`, `Basket Savings`), quick-search chips for 12 staple groceries, and the live price comparison table featuring asynchronous 48x48 thumbnails (`ProductImageLoader` with `ImageIO` PNG/JPEG, `python3` Pillow WebP conversion, and persistent `image_cache/` disk caching), color-coded store pills (`StoreBadgeRenderer`), stock pills (`StockBadgeRenderer`), `★` cheapest in-stock row highlight, and interactive `+ Basket` action buttons (`ActionButtonRenderer` / `ActionButtonEditor`).
-  - **Right Column (30%)**: **Smart Basket Optimizer** card with `Split Cheapest Stores` vs `Single Store Checkout` strategy toggle, quick add-item form and presets (`Monthly Bazaar`, `Small Basket`, `Optimize`, `Clear`), scrollable basket & store-allocation table with `×` remove buttons, availability/delivery alerts, and a cost summary (`Items Subtotal`, `Delivery Fees`, `Estimated Savings`, `Grand Total`).
-  - **Footer**: Live pill badges for `LIVE`, `NOT_FOUND`, and `BLOCKED` per store.
+![Java](https://img.shields.io/badge/Java-17%2B-ED8B00?style=flat-square&logo=openjdk&logoColor=white)
+![Platform](https://img.shields.io/badge/Platform-Desktop%20%7C%20Android-2D3A4F?style=flat-square)
+![UI](https://img.shields.io/badge/UI-Swing%20%2B%20FlatLaf%203.8-047857?style=flat-square)
+![Course](https://img.shields.io/badge/Course-CSE%20215L-blue?style=flat-square)
 
-## Live Scraper Status
-All 5 platforms query live public storefront endpoints directly (with an optional UI-layer `Snapshot` replay toggle for frozen session results):
+</div>
 
-| Store | Live Endpoint | Image Format | Delivery Fee | Free Delivery Above |
-|---|---|---|---|---|
-| **Chaldal** | `POST https://catalog.chaldal.com/searchPersonalized` (JSON) | PNG / JPEG (`eggyolk.chaldal.com`) | ৳49 | ৳1,500 |
-| **Shwapno** | `GET https://www.shwapno.com/api/search` (JSON) | WebP (`cloudfront.net`) | ৳59 | ৳1,200 |
-| **Pandamart** | `POST https://bd.fd-api.com/graphql` (GraphQL) | JPEG (`foodpanda.dhmedia.io`) | ৳39 | ৳999 |
-| **Meena Bazar** | `POST https://mbonlineapi.com/api/front/search/product` (JSON) | WebP (`s3-ap-southeast-1.amazonaws.com`) | ৳50 | ৳1,500 |
-| **Agora** | `GET https://agorasuperstores.com/search?q=<base64>&location=Dhaka` (HTML) | PNG (`blob.core.windows.net`) | ৳60 | ৳1,800 |
+---
 
-> **Note**: Live endpoints are queried directly without bypassing Cloudflare/CAPTCHA gates; if an upstream store blocks or rate-limits requests (`403`/`429`/`503` or challenge HTML), `StoreBlockedException` is surfaced as `BLOCKED`, while 2xx responses with zero matching products report `NOT_FOUND`. WebP thumbnails from Shwapno and Meena Bazar are decoded using `python3` + Pillow when available on `PATH`, falling back cleanly to a placeholder icon if unavailable. Decoded 48x48 PNG thumbnails are persisted permanently in `image_cache/` (`<sha256>.png`) across days and restarts for instant cache hits (and can be purged anytime via the **Clear Cache** pill button).
+## Why BazaarCompare BD?
 
-## Project Structure
+Comparing grocery prices in Bangladesh is surprisingly hard. One store sells oil in a **5 L** bottle, another in **1 L**, and eggs come in **single pieces**, **hali (4)**, or **dozen (12)**—plus every store has its own delivery fee and free-delivery threshold.
+
+**BazaarCompare BD** solves this automatically:
+1. Queries **5 major Bangladeshi online grocery stores** in parallel.
+2. **Normalizes** messy pack sizes (English & Bengali) into fair per-unit prices (`৳/kg`, `৳/L`, `৳/pc`).
+3. **Optimizes** your shopping basket by comparing a **Single Store** checkout against a **Cheapest Split** checkout across multiple stores—factoring in stock availability and delivery fee waivers.
+
+---
+
+## Key Features
+
+- **Parallel Live Fetching & Progressive Loading** — Queries all 5 stores concurrently on a bounded thread pool with a per-store `Semaphore` limit (`3`), in-flight request coalescing (`CompletableFuture`), and a 90s LRU cache (`LinkedHashMap`) so fast stores appear immediately without waiting for the slowest site.
+- **Smart Unit & Price Normalization** — Converts labels like `500 gm`, `1.5 kg`, `2 x 500 ml`, `60*8g`, `1 hali`, `1 dozen`, `1/2 kg`, tolerance strings (`± 500 gm`), and Bengali units/numerals (`৫০০ গ্রাম`, `২ কেজি`, `১ লিটার`) into comparable base units.
+- **Dual Browsing Views** — Switch seamlessly between **Grouped List View** (side-by-side store comparison cards) and **Foodpanda-style Grid View** (horizontal category shelves with square product cards and quick `+` buttons).
+- **Basket Optimizer (Strategy Pattern)** — Starts empty and stores items you add with `− / +` quantity steppers. Compares **Cheapest split** (evaluating store subsets against multiple delivery fees) vs. **Single store** checkout.
+- **Fast Two-Tier Image Caching** — Caches downsampled product thumbnails in memory (`O(1)` lookup) and on disk (`image_cache/`), with redirect handling, failed-URL cooldowns, and consistent white `#FFFFFF` image backgrounds.
+- **Adaptive Light & Pure AMOLED Dark Mode** — Follows system theme automatically on startup with a live toggle, featuring a clean **Light Mode** and a YouTube-style **`#000000` Pure Black Dark Mode**.
+- **Search Suggestions** — Shows subtle popular searches when focused & empty, and debounced live autocomplete suggestions as you type.
+- **CLI Mode Included** — Run `--cli` for a quick terminal price comparison and basket optimization report.
+
+---
+
+## Supported Stores
+
+| Store | Fetch Method | Delivery Fee | Free Delivery At |
+|---|---|---|---|
+| **Chaldal** | `POST` JSON API (`catalog.chaldal.com/searchPersonalized`) | ৳49 | ৳1,500 |
+| **Shwapno** | `GET` REST API (`shwapno.com/api/search`) | ৳59 | ৳1,200 |
+| **Pandamart** | `POST` GraphQL API (`bd.fd-api.com/graphql`) | ৳39 | ৳999 |
+| **Meena Bazar** | `POST` REST API (`mbonlineapi.com/api/front/search/product`) | ৳50 | ৳1,500 |
+| **Agora** | `GET` HTML Storefront (Base64 query, `agorasuperstores.com/search`) | ৳60 | ৳1,800 |
+
+> **Note:** Public storefront endpoints are queried directly without bypassing anti-bot or CAPTCHA protections. If a store rate-limits or blocks a request (`403`/`429`/`503` or challenge HTML), `StoreBlockedException` isolates it cleanly as `BLOCKED` while the remaining stores continue returning `LIVE` results.
+
+---
+
+## How It Works (Architecture)
+
+```mermaid
+flowchart LR
+    UI["Desktop UI (Swing + FlatLaf)\n/ Android UI (Material 3)"] --> Engine["ComparisonEngine\n(LRU Cache + Coalescing)"]
+    Engine -->|"Parallel + Semaphore(3)"| Scrapers["AbstractGroceryScraper\n(Chaldal · Shwapno · Pandamart\nMeena Bazar · Agora)"]
+    Scrapers --> Norm["NormalizedQuantity\n& UnitType"]
+    Norm --> Opt["BasketOptimizer\n(SingleStore · SplitBasket)"]
+    Opt --> UI
+```
+
+### Core Java & OOP Concepts Applied
+- **Abstraction & Template Method Pattern** — `GroceryScraper` interface + `AbstractGroceryScraper` superclass share HTTP transport, anti-bot detection, and delivery fee math; each store subclass only overrides URL construction and response parsing.
+- **Polymorphism & Strategy Pattern** — `BasketOptimizer` interface implemented by `SingleStoreStrategy` and `SplitBasketStrategy` makes checkout optimization swappable at runtime.
+- **Encapsulation & Immutability** — `ProductListing`, `NormalizedQuantity`, `BasketItem`, and `BasketResult` enforce validation in constructors and expose unmodifiable collections.
+- **Custom Checked Exceptions** — `UnitParseException`, `StoreBlockedException`, and `OutOfStockException` handle malformed product labels, network/store blocks, and stock shortages gracefully without crashing the app.
+- **Concurrency & Data Structures** — `ThreadPoolExecutor`, `CompletableFuture`, `Semaphore`, `ConcurrentHashMap`, LRU `LinkedHashMap`, and `UnitType` enums with `switch` expressions.
+
+---
+
+## Project Structure (Desktop)
+
 ```text
-lib/
-└── flatlaf-3.8.jar
-src/main/java/com/bazaarcompare/
-├── Main.java
-├── model/
-│   ├── UnitType.java
-│   ├── NormalizedQuantity.java
-│   ├── ProductListing.java
-│   ├── BasketItem.java
-│   └── BasketResult.java
-├── exception/
-│   ├── StoreBlockedException.java
-│   ├── UnitParseException.java
-│   └── OutOfStockException.java
-├── scraper/
-│   ├── GroceryScraper.java
-│   ├── AbstractGroceryScraper.java
-│   ├── LiveHtmlParser.java
-│   ├── ChaldalScraper.java
-│   ├── ShwapnoScraper.java
-│   ├── PandamartScraper.java
-│   ├── MeenaBazarScraper.java
-│   └── AgoraScraper.java
-├── optimizer/
-│   ├── BasketOptimizer.java
-│   ├── OptimizerSupport.java
-│   ├── SingleStoreStrategy.java
-│   └── SplitBasketStrategy.java
-├── service/
-│   └── ComparisonEngine.java
-└── ui/
-    ├── Theme.java
-    ├── UiComponents.java
-    ├── ProductImageLoader.java
-    └── BazaarCompareFrame.java
+BazaarCompare BD/
+├── lib/
+│   └── flatlaf-3.8.jar
+├── run.sh
+└── src/
+    ├── main/java/com/bazaarcompare/
+    │   ├── Main.java                 # GUI & --cli entry point
+    │   ├── model/                    # ProductListing, NormalizedQuantity, UnitType, BasketItem, BasketResult
+    │   ├── exception/                # StoreBlockedException, UnitParseException, OutOfStockException
+    │   ├── scraper/                  # GroceryScraper, AbstractGroceryScraper, LiveHtmlParser & 5 store scrapers
+    │   ├── optimizer/                # BasketOptimizer, SingleStoreStrategy, SplitBasketStrategy, OptimizerSupport
+    │   ├── service/                  # ComparisonEngine (cache, coalescing, progressive streaming)
+    │   └── ui/                       # Theme, UiComponents, ProductGroupingHelper, ProductImageLoader, BazaarCompareFrame
+    └── test/java/com/bazaarcompare/
+        └── BazaarCompareTest.java    # Assertion-based test suite
 ```
 
-## Compile, Test, and Run
+*(A companion native Android version using the same core backend architecture lives in the sibling `BazaarCompareAndroid` project.)*
+
+---
+
+## Getting Started
+
+### Prerequisites
+- **JDK 17+**
+- *(Optional)* `python3` + `Pillow` for decoding WebP thumbnails from Shwapno and Meena Bazar on desktop (falls back to a placeholder icon if unavailable).
+
+### Run the Desktop App
 ```bash
-# Compile main sources and tests with FlatLaf on the classpath
-mkdir -p out
-javac -Xlint:all -Werror -cp "lib/*" -d out $(find src/main/java src/test/java -name "*.java")
+# Quick compile & launch
+./run.sh
 
-# Run assertion-based tests
-java -ea -cp "lib/*:out" com.bazaarcompare.BazaarCompareTest
-
-# Run desktop GUI (FlatDarkLaf dark-slate dashboard)
-java -cp "lib/*:out" com.bazaarcompare.Main
-# or: ./run.sh
-
-# Run live CLI demo
-java -cp "lib/*:out" com.bazaarcompare.Main --cli
-# or: ./run.sh --cli
+# Or run in CLI mode
+./run.sh --cli
 ```
+
+### Compile & Run Tests Manually
+```bash
+mkdir -p out
+javac -cp "lib/*" -d out $(find src/main/java src/test/java -name "*.java")
+java -ea -cp "lib/*:out" com.bazaarcompare.BazaarCompareTest
+```
+
+---
+
+## Author
+
+Developed by **Jotirmoy Das Dhiman** as a Java OOP project for **CSE 215L**.
+
+## Disclaimer
+
+This project is built strictly for educational purposes. Product prices, stock availability, and delivery fees are fetched live from publicly accessible store endpoints and may change at any time. All store names and trademarks belong to their respective owners.
